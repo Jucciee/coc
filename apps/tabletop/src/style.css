@@ -95,7 +95,7 @@ a { color: inherit; }
 .map-object, .map-token { cursor: grab; }
 .map-object:active, .map-token:active { cursor: grabbing; }
 .map-object.gm-layer { stroke-dasharray: 5 4; opacity: .78; }
-.map-object.selected > rect { stroke-width: 5; stroke-dasharray: 7 4; }
+.map-object.selected > rect { stroke-dasharray: 7 4; }
 .map-token circle { filter: drop-shadow(0 2px 3px var(--color-shadow)); }
 .empty-map { width: min(100%, 520px); padding: 55px 20px; text-align: center; color: var(--color-ink-2); }
 .empty-map svg { color: var(--color-accent); }

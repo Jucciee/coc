@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { clampPoint, clampPoints, clampRect, moveRect, resizeRect, rotatedResizeDelta, snapDelta } from '../apps/tabletop/src/map-geometry.ts';
+import { clampPoint, clampPoints, clampRect, moveRect, resizeRect, moveMapObject, resizeMapObject, rotatedResizeDelta, rotationDelta, snapDelta } from '../apps/tabletop/src/map-geometry.ts';
+import type { MapObject } from '@coc/shared';
 
 test('map geometry preserves grid-relative drag deltas and clamps the world edge', () => {
   assert.equal(snapDelta(24, 50), 0);
@@ -19,4 +20,25 @@ test('resize deltas rotate back into object-local coordinates', () => {
   const delta = rotatedResizeDelta(0, 20, 90);
   assert.ok(Math.abs(delta.x - 20) < 1e-9);
   assert.ok(Math.abs(delta.y) < 1e-9);
+});
+
+test('rotation remains continuous through the atan2 boundary in either direction', () => {
+  assert.equal(rotationDelta(179, -179), 2);
+  assert.equal(rotationDelta(-179, 179), -2);
+  assert.equal(rotationDelta(-90, -89.5), .5);
+});
+
+test('clamped line moves preserve all point offsets rather than distorting the endpoints', () => {
+  const line: MapObject = { id: 'line', type: 'line', layer: 'public', x: 70, y: 10, width: 30, height: 20, rotation: 0, color: '#ffffff', text: '', points: [{ x: 70, y: 10 }, { x: 100, y: 30 }] };
+  const moved = moveMapObject(line, 25, 7.25, 100, 100);
+  assert.equal(moved.x, 70);
+  assert.deepEqual(moved.points, [{ x: 70, y: 17.25 }, { x: 100, y: 37.25 }]);
+});
+
+test('resizing new and legacy text scales its font with the box', () => {
+  const text: MapObject = { id: 'text', type: 'text', layer: 'public', x: 0, y: 0, width: 200, height: 100, rotation: 0, color: '#ffffff', text: '확대', fontSize: 48 };
+  assert.equal(resizeMapObject(text, 200, 100, 1000, 1000).fontSize, 96);
+  assert.equal(resizeMapObject(text, -100, -50, 1000, 1000).fontSize, 24);
+  delete text.fontSize;
+  assert.equal(resizeMapObject(text, 200, 100, 1000, 1000).fontSize, 40);
 });

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { strToU8, zipSync } from 'fflate';
 import type { MapBundle } from '@coc/shared';
+import { MAX_MAP_FONT_SIZE, MAX_MAP_STROKE_WIDTH } from '@coc/shared';
 import { decodeMapBundle, encodeMapBundle, readImageDimensions, validateScene } from '../src/index.ts';
 
 const png = Uint8Array.from([137,80,78,71,13,10,26,10,0,0,0,0]);
@@ -36,13 +37,25 @@ test('object opacity is optional for legacy maps and bounded from zero to one', 
 
 test('stroke width is optional for legacy scenes and preserved when present', () => {
   const source = bundle();
-  source.manifest.scene.objects[0]!.strokeWidth = 8;
+  source.manifest.scene.objects[0]!.strokeWidth = MAX_MAP_STROKE_WIDTH;
   const decoded = decodeMapBundle(encodeMapBundle(source)).manifest.scene;
-  assert.equal(decoded.objects[0]?.strokeWidth, 8);
+  assert.equal(decoded.objects[0]?.strokeWidth, MAX_MAP_STROKE_WIDTH);
   const legacy = bundle().manifest.scene;
   assert.equal(validateScene(legacy).objects[0]?.strokeWidth, undefined);
-  for (const strokeWidth of [0, 64.1, Number.NaN, Number.POSITIVE_INFINITY]) {
+  for (const strokeWidth of [0, MAX_MAP_STROKE_WIDTH + .1, Number.NaN, Number.POSITIVE_INFINITY]) {
     assert.throws(() => validateScene({ ...legacy, objects: [{ ...legacy.objects[0], strokeWidth }] }), /선 너비/);
+  }
+});
+
+test('text font sizes survive map ZIP round trips while legacy maps remain valid', () => {
+  const source = bundle();
+  source.manifest.scene.objects[0]!.type = 'text';
+  source.manifest.scene.objects[0]!.fontSize = 128;
+  assert.equal(decodeMapBundle(encodeMapBundle(source)).manifest.scene.objects[0]?.fontSize, 128);
+  const legacy = bundle().manifest.scene;
+  assert.equal(validateScene(legacy).objects[0]?.fontSize, undefined);
+  for (const fontSize of [0, MAX_MAP_FONT_SIZE + 1, Number.NaN, Number.POSITIVE_INFINITY, '48']) {
+    assert.throws(() => validateScene({ ...legacy, objects: [{ ...legacy.objects[0], fontSize }] }), /글자 크기/);
   }
 });
 

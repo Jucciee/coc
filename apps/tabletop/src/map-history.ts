@@ -12,7 +12,7 @@ export type MapEdit =
 
 const SCENE_FIELDS = ['name', 'width', 'height', 'backgroundAssetId', 'gmNotes'] as const;
 const GRID_FIELDS = ['enabled', 'size', 'color', 'snap'] as const;
-const OBJECT_FIELDS = ['type', 'layer', 'x', 'y', 'width', 'height', 'rotation', 'color', 'text', 'assetId', 'points', 'opacity', 'strokeWidth'] as const;
+const OBJECT_FIELDS = ['type', 'layer', 'x', 'y', 'width', 'height', 'rotation', 'color', 'text', 'assetId', 'points', 'opacity', 'strokeWidth', 'fontSize'] as const;
 const TOKEN_FIELDS = ['name', 'x', 'y', 'size', 'color', 'characterId', 'ownerId', 'layer', 'assetId'] as const;
 
 function fail(message: string): never { throw new Error(`맵 편집 충돌: ${message}`); }

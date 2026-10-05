@@ -17,6 +17,20 @@ function makeScene(): Scene {
   };
 }
 
+test('text font changes undo and redo without overwriting concurrent content edits', () => {
+  const before = makeScene();
+  before.objects[0]!.type = 'text';
+  const after = structuredClone(before);
+  after.objects[0]!.fontSize = 96;
+  const edit = createSceneEdit(before, after)!;
+  const current = structuredClone(after);
+  current.objects[0]!.text = '새 단서';
+  const undone = applyMapEdit(current, edit, 'undo');
+  assert.equal(undone.objects[0]?.fontSize, undefined);
+  assert.equal(undone.objects[0]?.text, '새 단서');
+  assert.equal(applyMapEdit(undone, edit, 'redo').objects[0]?.fontSize, 96);
+});
+
 test('scene edits undo and redo fields while preserving other participants’ changes and versions', () => {
   const before = makeScene();
   const after = structuredClone(before);

@@ -162,7 +162,7 @@ try {
     const name = element.querySelector<SVGTextElement>('.map-token-name')!, detail = element.querySelector<SVGTextElement>('.map-token-detail')!;
     const n = name.getBBox(), d = detail.getBBox(); return { font: Number(name.getAttribute('font-size')), width: n.width, nameBottom: n.y + n.height, detailTop: d.y, detailWidth: d.width, screenFont: Number(name.getAttribute('font-size')) * (element.closest('svg') as SVGSVGElement).getScreenCTM()!.a };
   });
-  assert.ok(labels.font <= 64 && labels.width <= 1250 && labels.detailWidth <= 1550, 'huge token labels remain bounded even with an unbroken long Korean name');
+  assert.ok(labels.screenFont <= 64 && labels.width <= 1250 && labels.detailWidth <= 1550, 'huge token labels remain bounded on screen even with an unbroken long Korean name');
   assert.ok(labels.nameBottom <= labels.detailTop + 3, 'name and HP do not overlap');
   assert.ok(labels.screenFont >= 12, 'large token labels remain readable with the full portrait map fitted');
   await expect(hugeToken.locator('.map-token-health')).toHaveText(`HP ${firstCharacter.data.hp.current}/${firstCharacter.data.hp.max}`);

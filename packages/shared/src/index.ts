@@ -21,9 +21,12 @@ export interface Character { id: string; ownerId: string | null; isNpc: boolean;
 export interface Participant { id: string; nickname: string; role: 'gm' | 'player'; online: boolean; kicked?: boolean }
 export interface Grid { enabled: boolean; size: number; color: string; snap?: boolean }
 export interface MapPoint { x: number; y: number }
+export const DEFAULT_MAP_STROKE_WIDTH = 12;
+export const MAX_MAP_STROKE_WIDTH = 256;
+export const MAX_MAP_FONT_SIZE = 4096;
 export interface MapObject {
   id: string; type: 'rect' | 'line' | 'text' | 'image' | 'path'; layer: 'public' | 'gm';
-  x: number; y: number; width: number; height: number; rotation: number; color: string; text: string; assetId?: string; points?: MapPoint[]; opacity?: number; strokeWidth?: number;
+  x: number; y: number; width: number; height: number; rotation: number; color: string; text: string; assetId?: string; points?: MapPoint[]; opacity?: number; strokeWidth?: number; fontSize?: number;
 }
 export interface Token { id: string; name: string; x: number; y: number; size: number; color: string; characterId: string | null; ownerId: string | null; layer: 'public' | 'gm'; version: number; assetId?: string }
 export interface Scene { id: string; name: string; width: number; height: number; grid: Grid; backgroundAssetId: string | null; objects: MapObject[]; tokens: Token[]; gmNotes?: string; version: number }

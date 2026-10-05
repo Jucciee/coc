@@ -26,7 +26,7 @@
 .map-board .map-token.read-only { opacity: .92; }
 .map-board .map-token circle { filter: drop-shadow(0 2px 3px var(--color-shadow)); }
 .map-board .map-token.selected > circle:first-child { stroke: var(--color-warning); stroke-width: 5; }
-.map-board .map-token-name,.map-board .map-token-detail,.map-board .map-token-health { paint-order: stroke; stroke: var(--color-map-canvas); stroke-width: 3px; stroke-linejoin: round; }
+.map-board .map-token-name,.map-board .map-token-detail,.map-board .map-token-health { paint-order: stroke; stroke: var(--color-map-canvas); stroke-width: 3px; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
 .map-board .map-resize-handle { fill: var(--color-warning); stroke: var(--color-map-canvas); stroke-width: 2; cursor: nwse-resize; }
 .map-board .map-rotate-handle { fill: var(--color-paper); stroke: var(--color-warning); stroke-width: 3; cursor: grab; }
 .map-board .map-style-control { display: inline-flex; align-items: center; gap: 4px; color: var(--color-muted); font-size: 9px; }

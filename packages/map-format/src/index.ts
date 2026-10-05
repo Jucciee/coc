@@ -1,5 +1,6 @@
 import { strFromU8, strToU8, Unzip, UnzipInflate, UnzipPassThrough, zipSync } from 'fflate';
 import type { MapBundle, MapManifest, MapObject, Scene, Token } from '@coc/shared';
+import { MAX_MAP_FONT_SIZE, MAX_MAP_STROKE_WIDTH } from '@coc/shared';
 export { readImageDimensions } from './image-size.ts';
 
 const MAX_ARCHIVE = 25 * 1024 * 1024;
@@ -56,7 +57,8 @@ export function validateScene(input: unknown): Scene {
     const assetId = entry.assetId;
     if (assetId !== undefined && !validId(assetId)) fail('오브젝트 이미지 참조가 올바르지 않습니다.');
     const opacity = entry.opacity === undefined ? undefined : boundedNumber(entry.opacity, 0, 1, '오브젝트 불투명도');
-    const strokeWidth = entry.strokeWidth === undefined ? undefined : boundedNumber(entry.strokeWidth, 1, 64, '오브젝트 선 너비');
+    const strokeWidth = entry.strokeWidth === undefined ? undefined : boundedNumber(entry.strokeWidth, 1, MAX_MAP_STROKE_WIDTH, '오브젝트 선 너비');
+    const fontSize = entry.fontSize === undefined ? undefined : boundedNumber(entry.fontSize, 1, MAX_MAP_FONT_SIZE, '오브젝트 글자 크기');
     if (!validId(entry.id)) fail(`오브젝트 ${index + 1} ID가 올바르지 않습니다.`);
     let points: MapObject['points'];
     if (entry.points !== undefined) {
@@ -70,7 +72,7 @@ export function validateScene(input: unknown): Scene {
     return { id: entry.id, type: entry.type as MapObject['type'], layer: entry.layer,
       x: boundedNumber(entry.x, -100000, 100000, '오브젝트 X'), y: boundedNumber(entry.y, -100000, 100000, '오브젝트 Y'),
       width: boundedNumber(entry.width, 0, 20000, '오브젝트 너비'), height: boundedNumber(entry.height, 0, 20000, '오브젝트 높이'),
-      rotation: boundedNumber(entry.rotation, -36000, 36000, '오브젝트 회전'), color, text: boundedString(entry.text, 10000, '오브젝트 텍스트'), ...(assetId ? { assetId: assetId as string } : {}), ...(points ? { points } : {}), ...(opacity !== undefined ? { opacity } : {}), ...(strokeWidth !== undefined ? { strokeWidth } : {}) };
+      rotation: boundedNumber(entry.rotation, -36000, 36000, '오브젝트 회전'), color, text: boundedString(entry.text, 10000, '오브젝트 텍스트'), ...(assetId ? { assetId: assetId as string } : {}), ...(points ? { points } : {}), ...(opacity !== undefined ? { opacity } : {}), ...(strokeWidth !== undefined ? { strokeWidth } : {}), ...(fontSize !== undefined ? { fontSize } : {}) };
   });
   const tokens: Token[] = rawTokens.map((entry, index) => {
     if (!isRecord(entry)) fail(`토큰 ${index + 1}이 올바르지 않습니다.`);

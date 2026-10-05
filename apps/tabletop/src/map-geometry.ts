@@ -1,3 +1,6 @@
+import type { MapObject } from '@coc/shared';
+import { MAX_MAP_FONT_SIZE } from '@coc/shared';
+
 export interface WorldPoint { x: number; y: number }
 export interface WorldRect extends WorldPoint { width: number; height: number }
 
@@ -38,4 +41,24 @@ export function rotatedResizeDelta(dx: number, dy: number, degrees: number): Wor
 
 export function clampPoints(points: WorldPoint[], width: number, height: number): WorldPoint[] {
   return points.map(point => clampPoint(point, width, height));
+}
+
+/** Follow the shortest arc when atan2 crosses its -180/180 degree boundary. */
+export function rotationDelta(previous: number, next: number): number {
+  return ((next - previous + 180) % 360 + 360) % 360 - 180;
+}
+
+export function moveMapObject(object: MapObject, dx: number, dy: number, width: number, height: number): MapObject {
+  const rect = moveRect(object, dx, dy, width, height);
+  const offsetX = rect.x - object.x, offsetY = rect.y - object.y;
+  return { ...object, ...rect, ...(object.points ? { points: object.points.map(point => ({ x: point.x + offsetX, y: point.y + offsetY })) } : {}) };
+}
+
+export function resizeMapObject(object: MapObject, dx: number, dy: number, width: number, height: number): MapObject {
+  const rect = resizeRect(object, dx, dy, width, height);
+  const scaleX = rect.width / Math.max(1, object.width), scaleY = rect.height / Math.max(1, object.height);
+  return { ...object, ...rect,
+    ...(object.points ? { points: clampPoints(object.points.map(point => ({ x: object.x + (point.x - object.x) * scaleX, y: object.y + (point.y - object.y) * scaleY })), width, height) } : {}),
+    ...(object.type === 'text' ? { fontSize: Math.max(1, Math.min(MAX_MAP_FONT_SIZE, (object.fontSize ?? 20) * Math.min(scaleX, scaleY))) } : {}),
+  };
 }
