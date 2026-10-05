@@ -445,6 +445,7 @@ try {
         seekTo(value: number) { this.position = value; this.startedAt = Date.now(); target.__ytCalls.push('seek'); }
         setVolume(value: number) { target.__ytVolume = value; }
         getDuration() { return 300; }
+        getPlayerState() { return this.playing ? 1 : 2; }
         getCurrentTime() { return this.position + (this.playing ? (Date.now() - this.startedAt) / 1000 : 0); }
         getIframe() { return this.frame; }
         destroy() { this.playing = false; this.frame.remove(); }
