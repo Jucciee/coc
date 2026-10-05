@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { strToU8, zipSync } from 'fflate';
 import type { MapBundle } from '@coc/shared';
 import { MAX_MAP_FONT_SIZE, MAX_MAP_STROKE_WIDTH } from '@coc/shared';
-import { decodeMapBundle, encodeMapBundle, readImageDimensions, validateScene } from '../src/index.ts';
+import { decodeMapBundle, decodeMapImports, encodeMapBundle, readImageDimensions, validateScene } from '../src/index.ts';
 
 const png = Uint8Array.from([137,80,78,71,13,10,26,10,0,0,0,0]);
 function bundle(): MapBundle {
@@ -24,6 +24,39 @@ test('map ZIP file round trip preserves GM-only content while clearing old playe
   assert.equal(decoded.manifest.scene.tokens[0].characterId, null);
   assert.equal(decoded.manifest.scene.tokens[0].ownerId, null);
   assert.deepEqual(decoded.assets.backdrop, png);
+});
+
+test('whole-map downloads and selections of individual maps import in order with images and private layers', () => {
+  const first = bundle(), second = bundle(); second.manifest.scene.name = '다음 장면';
+  const map1 = encodeMapBundle(first), map2 = encodeMapBundle(second);
+  const archive = zipSync({ '저택-1234.cocmap.zip': map1, '다음 장면-5678.cocmap.zip': map2, 'README.txt': strToU8('이전 전체 맵 다운로드') }, { level: 0 });
+  const decoded = decodeMapImports([archive]);
+  assert.deepEqual(decoded.map(map => map.manifest.scene.name), ['저택', '다음 장면']);
+  assert.deepEqual(decoded[0].assets.backdrop, png);
+  assert.equal(decoded[0].manifest.scene.gmNotes, 'GM에게만');
+  assert.equal(decoded[0].manifest.scene.tokens[0].ownerId, null);
+  assert.equal(decoded[0].manifest.scene.tokens[0].characterId, null);
+  assert.deepEqual(decodeMapImports([map2, archive]).map(map => map.manifest.scene.name), ['다음 장면', '저택', '다음 장면']);
+});
+
+test('batch imports reject unsafe collections, recursive archives, corrupt inner maps and excessive map counts', () => {
+  const map = encodeMapBundle(bundle());
+  for (const name of ['../escape.cocmap.zip', 'folder/map.cocmap.zip', 'C:map.cocmap.zip', 'extra.txt']) {
+    assert.throws(() => decodeMapImports([zipSync({ [name]: map })]), /경로|전체 맵/);
+  }
+  assert.throws(() => decodeMapImports([zipSync({ 'README.txt': strToU8('empty') })]), /불러올/);
+  assert.throws(() => decodeMapImports([zipSync({ 'good.cocmap.zip': map, 'bad.cocmap.zip': new Uint8Array(10) })]), /ZIP/);
+  const collection = zipSync({ 'map.cocmap.zip': map });
+  assert.throws(() => decodeMapImports([zipSync({ 'nested.cocmap.zip': collection })]), /경로|manifest/);
+  assert.throws(() => decodeMapImports(Array.from({ length: 101 }, () => map)), /100/);
+  const excessive = zipSync(Object.fromEntries(Array.from({ length: 101 }, (_, i) => [`map-${i}.cocmap.zip`, map])));
+  assert.throws(() => decodeMapImports([excessive]), /100/);
+  const forged = zipSync({ 'map.cocmap.zip': map }, { level: 0 });
+  const view = new DataView(forged.buffer);
+  const eocd = forged.length - 22, directory = view.getUint32(eocd + 16, true);
+  view.setUint32(directory + 24, 26 * 1024 * 1024, true);
+  view.setUint32(22, 26 * 1024 * 1024, true);
+  assert.throws(() => decodeMapImports([forged]), /100MB/);
 });
 
 test('object opacity is optional for legacy maps and bounded from zero to one', () => {

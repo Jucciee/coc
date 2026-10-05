@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -7,6 +7,7 @@ import { chromium, expect, type Page } from '@playwright/test';
 import { createServer } from '../apps/server/src/server.ts';
 import { createDefaultCharacter } from '@coc/coc-rules';
 import { exportCharacterFile } from '@coc/character-format';
+import { decodeMapImports } from '@coc/map-format';
 import { DEFAULT_MAP_STROKE_WIDTH, MAX_MAP_STROKE_WIDTH, type Character, type MapObject, type RoomSnapshot, type Scene, type SessionResponse } from '@coc/shared';
 
 const artifacts = resolve('tests/artifacts');
@@ -53,7 +54,7 @@ try {
   ];
   await api(prefix + `/scenes/${made.id}`, gmSession.token, { version: made.version, requestId: randomUUID(), scene: { ...made, width: 8000, height: 6000, grid: { ...made.grid, size: 200, snap: true }, objects, gmNotes: '긴 GM 메모\n'.repeat(1000) } }, 'PATCH');
   await api(prefix + `/scenes/${made.id}/publish`, gmSession.token, { requestId: randomUUID() });
-  const token = await api<{ id: string }>(prefix + `/scenes/${made.id}/tokens`, gmSession.token, { name: '기존 토큰', characterId: character.id, ownerId: playerSession.participant.id, x: 5500, y: 4000, size: 1000, requestId: randomUUID() });
+  const token = await api<{ id: string }>(prefix + `/scenes/${made.id}/tokens`, gmSession.token, { name: '기존 토큰', characterId: character.id, x: 5500, y: 4000, size: 1000, requestId: randomUUID() });
   const snapshot = () => api<RoomSnapshot>(prefix + '/state', gmSession.token);
   const scene = async () => (await snapshot()).scenes.find(item => item.id === made.id)!;
   browser = await chromium.launch({ channel: process.env.COC_TEST_BROWSER || 'msedge', headless: true });
@@ -160,6 +161,29 @@ try {
   await expect(player.getByTestId('map-object-growing-text').locator('text')).toHaveAttribute('font-size', '300');
   await gm.getByTestId('map-undo').click(); await expect.poll(async () => (await scene()).objects.find(item => item.id === text.id)!.fontSize!).toBeLessThan(300);
   await gm.getByTestId('map-redo').click(); await expect.poll(async () => (await scene()).objects.find(item => item.id === text.id)!.fontSize).toBe(300);
+  const beforeContent = (await scene()).objects.find(item => item.id === text.id)!;
+  await gm.getByTestId('map-object-text').fill('첫 번째 줄을 길게 입력했습니다.\n둘째 줄');
+  await gm.getByTestId('map-object-text').blur();
+  await expect.poll(async () => (await scene()).objects.find(item => item.id === text.id)!.text).toBe('첫 번째 줄을 길게 입력했습니다.\n둘째 줄');
+  const grown = (await scene()).objects.find(item => item.id === text.id)!;
+  assert.ok(grown.width > beforeContent.width && grown.height > beforeContent.height);
+  const metrics = await gm.getByTestId('map-object-growing-text').evaluate(element => {
+    const box = element.querySelector('rect')!, glyphs = element.querySelector('text')!.getBBox();
+    return { width: Number(box.getAttribute('width')), height: Number(box.getAttribute('height')), glyphWidth: glyphs.width, glyphHeight: glyphs.height };
+  });
+  assert.ok(metrics.width >= metrics.glyphWidth && metrics.width - metrics.glyphWidth < 300);
+  assert.ok(metrics.height >= metrics.glyphHeight && metrics.height - metrics.glyphHeight < 350);
+  await gm.getByTestId('map-object-text').fill('가'); await gm.getByTestId('map-object-text').blur();
+  await expect.poll(async () => (await scene()).objects.find(item => item.id === text.id)!.text).toBe('가');
+  const shrunk = (await scene()).objects.find(item => item.id === text.id)!;
+  assert.ok(shrunk.width < grown.width && shrunk.height < grown.height);
+  await expect(player.getByTestId('map-object-growing-text').locator('rect')).toHaveAttribute('width', String(shrunk.width));
+  await gm.getByTestId('map-object-font-size').fill('100'); await gm.getByTestId('map-object-font-size').blur();
+  await expect.poll(async () => (await scene()).objects.find(item => item.id === text.id)!.fontSize).toBe(100);
+  const smaller = (await scene()).objects.find(item => item.id === text.id)!;
+  assert.ok(smaller.width < shrunk.width && smaller.height < shrunk.height);
+  await gm.getByTestId('map-object-text').fill('커지는 글자'); await gm.getByTestId('map-object-text').blur();
+  await expect.poll(async () => (await scene()).objects.find(item => item.id === text.id)!.text).toBe('커지는 글자');
   await gm.getByTestId('map-tool-text').click(); await gm.getByTestId('map-draw-font-size').fill('32');
   const newTextAt = await screenAt(gm, 4400, 1800); await gm.mouse.click(newTextAt.x, newTextAt.y);
   await gm.getByTestId('map-text-input').fill('고해상도 텍스트'); await gm.getByTestId('map-text-input').press('Enter');
@@ -181,23 +205,24 @@ try {
   await gm.getByTestId('map-draw-stroke-width').fill('12');
   console.log('Feedback: adjustable/resizable text, high-resolution creation, undo/redo, and maximum stroke persistence passed.');
 
-  // Own nickname and character messages are independent of the roll character.
+  // The existing character choice controls both chat and dice; no selection uses the nickname.
   for (const [page, session] of [[gm, gmSession], [player, playerSession]] as const) {
-    await expect(page.getByLabel('메시지 발신자')).toHaveValue('');
+    await expect(page.getByLabel('메시지 발신자')).toHaveCount(0);
+    await expect(page.getByLabel('판정 캐릭터')).toHaveValue('');
     await page.getByLabel('채팅과 주사위 입력').fill(`${session.participant.nickname}의 메시지`); await page.getByLabel('채팅과 주사위 입력').press('Enter');
     await expect.poll(async () => (await snapshot()).messages.at(-1)?.sender).toBe(session.participant.nickname);
     assert.equal((await snapshot()).messages.at(-1)?.characterId, null);
-    await page.getByLabel('메시지 발신자').selectOption(character.id);
+    await page.getByLabel('판정 캐릭터').selectOption(character.id);
     await page.getByLabel('채팅과 주사위 입력').fill('캐릭터의 메시지'); await page.getByLabel('채팅과 주사위 입력').press('Enter');
     await expect.poll(async () => (await snapshot()).messages.at(-1)?.characterId).toBe(character.id);
-    await page.getByLabel('메시지 발신자').selectOption('');
+    await page.getByLabel('판정 캐릭터').selectOption('');
     await page.getByLabel('채팅과 주사위 입력').fill('/r 1d6'); await page.getByLabel('채팅과 주사위 입력').press('Enter');
     await expect.poll(async () => (await snapshot()).messages.at(-1)?.kind).toBe('roll');
     assert.equal((await snapshot()).messages.at(-1)?.sender, session.participant.nickname);
-    await expect(page.getByLabel('판정 캐릭터')).toHaveValue(character.id);
+    await expect(page.getByLabel('판정 캐릭터')).toHaveValue('');
   }
 
-  await gm.locator('.prep-section summary').filter({ hasText: 'GM 전용 메모' }).click();
+  await expect(gm.locator('.prep-gm-notes')).toHaveAttribute('open', '');
   const note = gm.getByLabel('GM 장면 메모'), originalHeight = (await note.boundingBox())!.height;
   await note.fill('메모 입력\n'.repeat(1500));
   assert.equal((await note.boundingBox())!.height, originalHeight);
@@ -218,8 +243,59 @@ try {
   await gm.locator('.rail-tabs').getByRole('button', { name: '기록', exact: true }).click();
   await gm.getByTestId('map-tool-select').click(); await gm.getByTestId('map-fit-view').click(); await frames(gm);
   await gm.screenshot({ path: join(artifacts, 'map-feedback-high-resolution.png'), fullPage: true });
+
+  // Automatic ownership is visible in the inspector and updates on character transfers.
+  await expect(player.getByTestId(`map-token-${token.id}`)).toHaveClass(/movable/);
+  const tokenCenter = await screenAt(gm, 5500, 4000); await gm.mouse.click(tokenCenter.x, tokenCenter.y);
+  await expect(gm.getByTestId('map-token-character')).toHaveValue(character.id);
+  await expect(gm.getByTestId('map-token-owner')).toBeDisabled();
+  await expect(gm.getByTestId('map-token-owner')).toHaveValue(playerSession.participant.id);
+  const currentCharacter = (await snapshot()).characters.find(item => item.id === character.id)!;
+  await api(prefix + `/characters/${character.id}`, gmSession.token, { version: currentCharacter.version, ownerId: null, requestId: randomUUID() }, 'PATCH');
+  await expect(player.getByTestId(`map-token-${token.id}`)).toHaveClass(/read-only/);
+  await expect(gm.getByTestId('map-token-owner')).toHaveValue('');
+  const tokenBefore = (await scene()).tokens.find(item => item.id === token.id)!;
+  await gm.mouse.move(tokenCenter.x, tokenCenter.y); await gm.mouse.down(); await gm.mouse.move(tokenCenter.x + 12, tokenCenter.y + 8); await gm.mouse.up();
+  await expect.poll(async () => (await scene()).tokens.find(item => item.id === token.id)!.x).toBeGreaterThan(tokenBefore.x);
+
+  // Restore the exact whole-map download directly, then select multiple individual map ZIPs.
+  const another = await api<Scene>(prefix + '/scenes', gmSession.token, { name: '두 번째 불러오기 장면', requestId: randomUUID() });
+  await expect(gm.locator('.scene-item')).toHaveCount(2);
+  await gm.locator('.map-file-menu summary').click();
+  const downloaded = gm.waitForEvent('download');
+  await gm.getByRole('button', { name: '전체 맵 다운로드', exact: true }).click();
+  const collectionPath = join(artifacts, 'map-feedback-all.maps.zip'); await (await downloaded).saveAs(collectionPath);
+  const collection = decodeMapImports([new Uint8Array(await readFile(collectionPath))]);
+  assert.equal(collection.length, 2);
+  await gm.getByLabel('맵 파일 불러오기').setInputFiles(collectionPath);
+  const review = gm.getByRole('dialog', { name: '맵 가져오기 검토' });
+  await expect(review.locator('.map-import-scenes li')).toHaveCount(2);
+  await review.getByRole('button', { name: '맵 가져오기', exact: true }).click();
+  await expect(gm.locator('.scene-item')).toHaveCount(4);
+  const restored = (await snapshot()).scenes.filter(item => item.id !== made.id && item.id !== another.id);
+  assert.equal(restored.length, 2);
+  assert.ok(restored.some(item => item.backgroundAssetId && item.objects.some(object => object.type === 'text')));
+  assert.equal((await snapshot()).activeSceneId, made.id);
+  const singleDownloads = await Promise.all([made, another].map(async item => {
+    const response = await fetch(base + '/api' + prefix + `/scenes/${item.id}/export`, { headers: { Authorization: `Bearer ${gmSession.token}` } });
+    assert.ok(response.ok); return { name: item.id + '.cocmap.zip', mimeType: 'application/zip', buffer: Buffer.from(await response.arrayBuffer()) };
+  }));
+  await gm.getByLabel('맵 파일 불러오기').setInputFiles(singleDownloads);
+  await expect(review.locator('.map-import-scenes li')).toHaveCount(2);
+  await review.getByRole('button', { name: '맵 가져오기', exact: true }).click();
+  await expect(gm.locator('.scene-item')).toHaveCount(6);
+  await gm.locator('.map-file-menu summary').click();
+  await gm.setViewportSize({ width: 1600, height: 900 });
+  await note.evaluate(element => { element.style.height = ''; });
+  await gm.locator('.prep-rail').evaluate(element => { element.scrollTop = 0; });
+  for (const locator of [gm.locator('.scene-list'), gm.locator('.token-assign'), note]) {
+    const box = (await locator.boundingBox())!, rail = (await gm.locator('.prep-rail').boundingBox())!;
+    assert.ok(box.y >= rail.y && box.y + box.height <= rail.y + rail.height + 1, 'scene list, token controls and notes fit together');
+  }
+  await expect(gm.locator('.prep-rail').getByText('전체 맵 다운로드')).toHaveCount(0);
+  await gm.screenshot({ path: join(artifacts, 'map-workflow-sidebar.png'), fullPage: true });
   assert.deepEqual(errors, []);
-  console.log('Feedback PASS: all eight requested fixes, GM/player sender selection, and bounded private notes.');
+  console.log('Feedback PASS: high-resolution drawing, smooth transforms, automatic text sizing, unified sender, automatic ownership, batch map restore and simultaneous sidebar sections.');
 } finally {
   await browser?.close(); await server.close();
   await rm(dataDir, { recursive: true, force: true });

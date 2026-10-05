@@ -29,6 +29,11 @@ export interface MapObject {
   x: number; y: number; width: number; height: number; rotation: number; color: string; text: string; assetId?: string; points?: MapPoint[]; opacity?: number; strokeWidth?: number; fontSize?: number;
 }
 export interface Token { id: string; name: string; x: number; y: number; size: number; color: string; characterId: string | null; ownerId: string | null; layer: 'public' | 'gm'; version: number; assetId?: string }
+export function tokenOwnerId(token: Token, characters: readonly Pick<Character, 'id' | 'ownerId'>[]): string | null {
+  if (!token.characterId) return token.ownerId;
+  const character = characters.find(item => item.id === token.characterId);
+  return character ? character.ownerId : token.ownerId;
+}
 export interface Scene { id: string; name: string; width: number; height: number; grid: Grid; backgroundAssetId: string | null; objects: MapObject[]; tokens: Token[]; gmNotes?: string; version: number }
 export interface RoomSummary { id: string; name: string; updatedAt: string }
 export type Difficulty = 'regular' | 'hard' | 'extreme';

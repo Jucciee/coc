@@ -183,7 +183,8 @@ try {
   await gm.getByRole('button', { name: '시트 닫기', exact: true }).click();
   await player.getByRole('button', { name: '시트 닫기', exact: true }).click();
   await gm.locator('.token-assign select').nth(0).selectOption(characterId);
-  await gm.locator('.token-assign select').nth(1).selectOption(ownerId);
+  await expect(gm.getByLabel('토큰 소유자')).toBeDisabled();
+  await expect(gm.getByLabel('토큰 소유자')).toHaveValue(ownerId);
   await gm.getByRole('button', { name: '토큰 만들기', exact: true }).click();
   await expect(player.locator('.map-token')).toHaveCount(1);
   await gm.getByTestId('map-grid-toggle').uncheck();
@@ -306,7 +307,8 @@ try {
   await gm.getByTestId('map-text-input').press('Enter');
   await expect.poll(async () => (await api<RoomSnapshot>(`/api/rooms/${roomId}/state`)).scenes[0].objects.find(o => o.type === 'text')?.text).toBe('선택한 위치의 메모');
   const textObject = (await api<RoomSnapshot>(`/api/rooms/${roomId}/state`)).scenes[0].objects.find(o => o.type === 'text')!;
-  assert.ok(Math.abs(textObject.x - 700) < 1 && Math.abs(textObject.y - 160) < 1);
+  const textScene = (await api<RoomSnapshot>(`/api/rooms/${roomId}/state`)).scenes[0];
+  assert.ok(Math.abs(textObject.x - Math.min(700, textScene.width - textObject.width)) < 1 && Math.abs(textObject.y - 160) < 1, 'auto-sized text shifts inward at the map edge');
   await gm.getByTestId('map-tool-select').click();
   const tokenCircle = await gm.getByTestId(`map-token-${moved.id}`).locator(':scope > circle:not(.map-resize-handle)').boundingBox(); assert.ok(tokenCircle);
   await gm.mouse.click(tokenCircle.x + tokenCircle.width / 2, tokenCircle.y + tokenCircle.height / 2);
@@ -348,6 +350,7 @@ try {
   await gm.getByRole('button', { name: '참가자에게 공개', exact: true }).click();
   await expect(player.locator('.map-token')).toHaveCount(1);
   const mapsDownload = gm.waitForEvent('download');
+  await gm.locator('.map-file-menu summary').click();
   await gm.getByRole('button', { name: '전체 맵 다운로드', exact: true }).click();
   const allMapsFile = join(artifacts, 'all-maps.zip'); await (await mapsDownload).saveAs(allMapsFile);
   const allMaps = unzipSync(new Uint8Array(await readFile(allMapsFile)));
@@ -355,6 +358,7 @@ try {
   const exportedScenes = Object.entries(allMaps).filter(([name]) => name.endsWith('.cocmap.zip')).map(([, bytes]) => decodeMapBundle(bytes));
   assert.ok(exportedScenes.some(bundle => Object.keys(bundle.assets).length === 1 && bundle.manifest.scene.objects.some(object => object.type === 'path')));
   assert.ok(exportedScenes.some(bundle => bundle.manifest.scene.name === newScene.name));
+  await gm.locator('.map-file-menu summary').click();
   const prepSize = await gm.locator('.prep-rail').boundingBox(); assert.ok(prepSize);
   await gm.getByTitle('장면 패널 접기', { exact: true }).click();
   await expect(gm.locator('.prep-rail')).toBeHidden();
@@ -371,6 +375,7 @@ try {
   await player.getByRole('button', { name: '메시지 전송', exact: true }).click();
   await gm.locator('.rail-tabs').getByRole('button', { name: '기록', exact: true }).click();
   await expect(gm.locator('.log-entry').filter({ hasText: '브라우저에서 보낸 메시지' })).toHaveCount(1);
+  await player.getByLabel('판정 캐릭터').selectOption(characterId);
   await player.getByRole('button', { name: '관찰력 판정', exact: true }).click();
   await expect.poll(async () => (await api<RoomSnapshot>(`/api/rooms/${roomId}/state`)).messages.filter(message => message.kind === 'roll').length).toBeGreaterThan(0);
   await player.getByLabel('판정 능력치', { exact: true }).selectOption('str');
@@ -505,6 +510,8 @@ try {
   assert.ok(afterCharacterDelete.scenes.every(scene => !scene.tokens.some(token => token.characterId === characterId)));
   assert.ok(afterCharacterDelete.messages.length >= 5, 'deletion preserves historical messages and rolls');
   // The standalone site remains usable with the entire GM process stopped.
+  await gm.context().close();
+  await player.context().close();
   await server.close();
   await builder.reload();
   await expect(builder.locator('.identity-fields').getByLabel('이름', { exact: true })).toHaveValue('브라우저 탐사자');

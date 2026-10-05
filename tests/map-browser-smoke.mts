@@ -129,7 +129,8 @@ try {
   await gm.getByTestId('map-text-input').fill('화면에서 바로 쓰는 메모\n두 번째 줄'); await gm.getByTestId('map-text-input').press('Enter');
   await expect(gm.getByTestId('map-text-input')).toHaveCount(0);
   await expect.poll(async () => (await scene()).objects.find(object => object.type === 'text')?.text).toBe('화면에서 바로 쓰는 메모\n두 번째 줄');
-  const text = (await scene()).objects.find(object => object.type === 'text')!; assert.ok(Math.abs(text.x - 800) < 1 && Math.abs(text.y - 1600) < 1);
+  const textScene = await scene(), text = textScene.objects.find(object => object.type === 'text')!;
+  assert.ok(Math.abs(text.x - Math.min(800, textScene.width - text.width)) < 1 && Math.abs(text.y - 1600) < 1);
   const cancelAt = await worldToScreen(gm, 200, 1700); await gm.mouse.click(cancelAt.x, cancelAt.y); await gm.getByTestId('map-text-input').fill('취소할 메모'); await gm.getByTestId('map-text-input').press('Escape');
   assert.equal((await scene()).objects.filter(object => object.type === 'text').length, 1);
   await gm.getByTestId('map-tool-select').click();

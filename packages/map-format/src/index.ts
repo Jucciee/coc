@@ -7,6 +7,9 @@ const MAX_ARCHIVE = 25 * 1024 * 1024;
 const MAX_EXPANDED = 50 * 1024 * 1024;
 const MAX_ASSETS = 100;
 const MAX_IMAGE = 20 * 1024 * 1024;
+export const MAX_MAP_IMPORT_ARCHIVE = 100 * 1024 * 1024;
+export const MAX_MAP_IMPORT_EXPANDED = 250 * 1024 * 1024;
+export const MAX_MAP_IMPORT_SCENES = 100;
 const IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp']);
 const encoder = new TextEncoder();
 
@@ -109,8 +112,18 @@ function safePath(path: string): boolean {
     !path.includes('\\') && !path.split('/').some(part => !part || part === '.' || part === '..') && !path.includes(':');
 }
 
-function checkZipCentralDirectory(bytes: Uint8Array): Map<string, number> {
-  if (bytes.length > MAX_ARCHIVE) fail('맵 ZIP은 25MB 이하여야 합니다.');
+interface ZipLimits {
+  archive: number; expanded: number; entry: number; count: number;
+  path: (name: string) => boolean; required?: string; archiveError: string; expandedError: string;
+}
+const MAP_ZIP_LIMITS: ZipLimits = { archive: MAX_ARCHIVE, expanded: MAX_EXPANDED, entry: MAX_IMAGE + 1_000_000, count: MAX_ASSETS + 1,
+  path: name => name === 'manifest.json' || safePath(name), required: 'manifest.json', archiveError: '맵 ZIP은 25MB 이하여야 합니다.', expandedError: '압축 해제 후 맵 파일은 50MB 이하여야 합니다.' };
+const safeMapName = (name: string) => /\.cocmap\.zip$/i.test(name) && !/[\\/:\u0000-\u001f]/.test(name);
+const IMPORT_ZIP_LIMITS: ZipLimits = { archive: MAX_MAP_IMPORT_ARCHIVE, expanded: MAX_MAP_IMPORT_ARCHIVE, entry: MAX_ARCHIVE, count: MAX_MAP_IMPORT_SCENES + 1,
+  path: name => name === 'README.txt' || safeMapName(name), archiveError: '전체 맵 ZIP은 100MB 이하여야 합니다.', expandedError: '전체 맵 ZIP의 내부 파일 합계는 100MB 이하여야 합니다.' };
+
+function checkZipCentralDirectory(bytes: Uint8Array, limits = MAP_ZIP_LIMITS): Map<string, number> {
+  if (bytes.length > limits.archive) fail(limits.archiveError);
   if (bytes.length < 22) fail('맵 ZIP 파일이 잘렸거나 올바르지 않습니다.');
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let eocd = -1;
@@ -122,7 +135,7 @@ function checkZipCentralDirectory(bytes: Uint8Array): Map<string, number> {
   const diskCount = view.getUint16(eocd + 8, true), count = view.getUint16(eocd + 10, true);
   const dirSize = view.getUint32(eocd + 12, true), dirOffset = view.getUint32(eocd + 16, true);
   const commentLen = view.getUint16(eocd + 20, true);
-  if (disk || dirDisk || diskCount !== count || count > MAX_ASSETS + 1 || eocd + 22 + commentLen !== bytes.length || dirOffset + dirSize > eocd) fail('분할 또는 비정상 ZIP은 지원하지 않습니다.');
+  if (disk || dirDisk || diskCount !== count || count > limits.count || eocd + 22 + commentLen !== bytes.length || dirOffset + dirSize > eocd) fail('분할 또는 비정상 ZIP은 지원하지 않습니다.');
   let cursor = dirOffset, total = 0;
   const names = new Map<string, number>();
   const localRanges: { start: number; end: number }[] = [];
@@ -136,7 +149,7 @@ function checkZipCentralDirectory(bytes: Uint8Array): Map<string, number> {
     const end = cursor + 46 + nameLen + extraLen + commentLength;
     if (end > dirOffset + dirSize || diskStart !== 0 || (flags & ~0x800) !== 0 || ![0,8].includes(method)) fail('암호화되었거나 지원하지 않는 ZIP 항목입니다.');
     const name = strFromU8(bytes.subarray(cursor + 46, cursor + 46 + nameLen));
-    if (!name || name.endsWith('/') || (name !== 'manifest.json' && !safePath(name)) || names.has(name)) fail('ZIP 경로가 안전하지 않거나 중복되었습니다.');
+    if (!name || name.endsWith('/') || !limits.path(name) || names.has(name)) fail('ZIP 경로가 안전하지 않거나 중복되었습니다.');
     names.set(name, expanded);
     const unixMode = external >>> 16;
     if ((unixMode & 0xf000) === 0xa000) fail('심볼릭 링크 ZIP 항목은 허용되지 않습니다.');
@@ -153,30 +166,30 @@ function checkZipCentralDirectory(bytes: Uint8Array): Map<string, number> {
     }
     localRanges.push({ start: localOffset, end: dataStart + compressed });
     total += expanded;
-    if (total > MAX_EXPANDED || expanded > MAX_IMAGE + 1_000_000 || compressed > MAX_ARCHIVE) fail('압축 해제 후 맵 파일은 50MB 이하여야 합니다.');
+    if (total > limits.expanded || expanded > limits.entry || compressed > limits.archive) fail(limits.expandedError);
     cursor = end;
   }
-  if (cursor !== dirOffset + dirSize || !names.has('manifest.json')) fail('맵 ZIP에 manifest.json이 없거나 목록이 잘못되었습니다.');
+  if (cursor !== dirOffset + dirSize || limits.required && !names.has(limits.required)) fail('맵 ZIP에 manifest.json이 없거나 목록이 잘못되었습니다.');
   localRanges.sort((a, b) => a.start - b.start);
   for (let i = 1; i < localRanges.length; i++) if (localRanges[i]!.start < localRanges[i - 1]!.end) fail('ZIP 로컬 파일 데이터가 서로 겹칩니다.');
   return names;
 }
 
-function unzipBounded(bytes: Uint8Array, central: Map<string, number>): Record<string, Uint8Array> {
+function unzipBounded(bytes: Uint8Array, central: Map<string, number>, limits = MAP_ZIP_LIMITS): Record<string, Uint8Array> {
   const chunks: Record<string, Uint8Array[]> = {};
   const sizes: Record<string, number> = {};
   let count = 0, expanded = 0, streamError: unknown;
   const unzip = new Unzip(file => {
     count++;
-    if (count > MAX_ASSETS + 1 || !central.has(file.name) || Object.hasOwn(chunks, file.name)) { streamError = new Error('ZIP의 파일 목록이 디렉터리와 일치하지 않습니다.'); return; }
-    if ((file.size !== undefined && file.size > MAX_ARCHIVE) || (file.originalSize !== undefined && file.originalSize > MAX_EXPANDED)) { streamError = new Error('압축 해제 후 맵 파일은 50MB 이하여야 합니다.'); return; }
+    if (count > limits.count || !central.has(file.name) || Object.hasOwn(chunks, file.name)) { streamError = new Error('ZIP의 파일 목록이 디렉터리와 일치하지 않습니다.'); return; }
+    if ((file.size !== undefined && file.size > limits.archive) || (file.originalSize !== undefined && file.originalSize > limits.expanded)) { streamError = new Error(limits.expandedError); return; }
     chunks[file.name] = [];
     sizes[file.name] = 0;
     file.ondata = (error, chunk) => {
       if (error) { streamError = error; return; }
       const nextFile = sizes[file.name] + chunk.byteLength;
       expanded += chunk.byteLength;
-      if (nextFile > MAX_EXPANDED || expanded > MAX_EXPANDED || nextFile > (central.get(file.name) ?? -1)) {
+      if (nextFile > limits.entry || expanded > limits.expanded || nextFile > (central.get(file.name) ?? -1)) {
         streamError = new Error('압축 해제 데이터가 사전 검사한 크기를 초과했습니다.');
         return;
       }
@@ -193,7 +206,7 @@ function unzipBounded(bytes: Uint8Array, central: Map<string, number>): Record<s
       if (streamError) throw streamError;
     }
   } catch (error) {
-    return fail(error instanceof Error && error.message.includes('50MB') ? error.message : '맵 ZIP 압축 데이터가 손상되었거나 안전하지 않습니다.');
+    return fail(error instanceof Error && error.message === limits.expandedError ? error.message : '맵 ZIP 압축 데이터가 손상되었거나 안전하지 않습니다.');
   }
   if (count !== central.size || Object.keys(chunks).length !== central.size) fail('맵 ZIP의 항목 목록이 완전하지 않습니다.');
   const output: Record<string, Uint8Array> = {};
@@ -281,4 +294,35 @@ export function decodeMapBundle(bytes: Uint8Array): MapBundle {
   for (const bytesForAsset of Object.values(assets)) expanded += bytesForAsset.byteLength;
   if (expanded > MAX_EXPANDED) fail('압축 해제 후 맵 파일은 50MB 이하여야 합니다.');
   return { manifest: { format: 'coc-map', schemaVersion: 1, scene: { ...scene, tokens: scene.tokens.map(t => ({ ...t, characterId: null, ownerId: null })) }, assets: descriptors }, assets };
+}
+
+/** Accept both a single map and the existing .maps.zip download, without recursive ZIPs. */
+export function decodeMapImports(archives: readonly Uint8Array[]): MapBundle[] {
+  if (!archives.length || archives.length > MAX_MAP_IMPORT_SCENES) fail('불러올 맵 파일은 1–100개를 선택하세요.');
+  let archiveSize = 0, expanded = 0;
+  const bundles: MapBundle[] = [];
+  const addMap = (bytes: Uint8Array) => {
+    if (bundles.length >= MAX_MAP_IMPORT_SCENES) fail('한 번에 최대 100개의 맵을 불러올 수 있습니다.');
+    const bundle = decodeMapBundle(bytes);
+    expanded += encoder.encode(JSON.stringify(bundle.manifest)).byteLength;
+    for (const asset of Object.values(bundle.assets)) expanded += asset.byteLength;
+    if (expanded > MAX_MAP_IMPORT_EXPANDED) fail('불러올 맵의 압축 해제 크기 합계는 250MB 이하여야 합니다.');
+    bundles.push(bundle);
+  };
+  for (const bytes of archives) {
+    if (!(bytes instanceof Uint8Array)) fail('맵 ZIP은 Uint8Array여야 합니다.');
+    archiveSize += bytes.byteLength;
+    if (archiveSize > MAX_MAP_IMPORT_ARCHIVE) fail('불러올 ZIP 파일의 합계는 100MB 이하여야 합니다.');
+    // Inspect names before selecting the stricter single-map or collection policy.
+    const central = checkZipCentralDirectory(bytes, { ...IMPORT_ZIP_LIMITS, entry: MAX_ARCHIVE, path: name => MAP_ZIP_LIMITS.path(name) || IMPORT_ZIP_LIMITS.path(name) });
+    if (central.has('manifest.json')) { addMap(bytes); continue; }
+    if ([...central.keys()].some(name => !IMPORT_ZIP_LIMITS.path(name))) fail('전체 맵 ZIP에는 .cocmap.zip과 README.txt만 넣을 수 있습니다.');
+    const mapNames = [...central.keys()].filter(safeMapName);
+    if (!mapNames.length) fail('전체 맵 ZIP에 불러올 .cocmap.zip 파일이 없습니다.');
+    if ((central.get('README.txt') ?? 0) > 65536) fail('전체 맵 ZIP의 안내 파일이 너무 큽니다.');
+    if (bundles.length + mapNames.length > MAX_MAP_IMPORT_SCENES) fail('한 번에 최대 100개의 맵을 불러올 수 있습니다.');
+    const files = unzipBounded(bytes, central, IMPORT_ZIP_LIMITS);
+    for (const name of mapNames) addMap(files[name]);
+  }
+  return bundles;
 }
