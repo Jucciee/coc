@@ -1,5 +1,5 @@
 {
-  "name": "coc-self-host", "version": "0.3.0", "private": true, "type": "module",
+  "name": "coc-self-host", "version": "0.4.2", "private": true, "type": "module",
   "engines": { "node": ">=24.0.0" },
   "workspaces": ["apps/*", "packages/*"],
   "scripts": {
@@ -7,7 +7,7 @@
     "build": "npm run build -w @coc/tabletop && npm run build -w @coc/character-builder && npm run build -w @coc/server",
     "typecheck": "tsc --noEmit",
     "test": "node --test --test-isolation=none packages/*/test/*.test.ts apps/server/test/*.test.ts tests/*.test.ts",
-    "test:browser": "node tests/browser-smoke.mts",
+    "test:browser": "node tests/browser-smoke.mts && node tests/map-browser-smoke.mts && node tests/map-edit-browser-smoke.mts",
     "start": "node apps/server/dist/index.js",
     "package:windows": "node scripts/package-windows.mjs"
   },

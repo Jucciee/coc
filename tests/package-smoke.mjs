@@ -32,7 +32,7 @@ try {
   });
   const base = `http://127.0.0.1:${port}`;
   const info = await (await fetch(base + '/api/info')).json();
-  assert.equal(info.version, '0.3.0');
+  assert.equal(info.version, '0.4.2');
   for (const path of ['/api/health', '/', '/builder/']) {
     const response = await fetch(base + path);
     assert.equal(response.status, 200, path);
@@ -67,7 +67,13 @@ try {
   assert.equal(joined.status, 201); const participant = await joined.json();
   const bytes = await fetch(base + asset.url, { headers: { Authorization: `Bearer ${participant.token}`, Range: 'bytes=0-11' } });
   assert.equal(bytes.status, 206); assert.equal(Buffer.from(await bytes.arrayBuffer()).toString('ascii'), 'RIFF4\0\0\0WAVE');
-  console.log('Portable package PASS: v0.3.0, included Node runtime, SQLite, production dependencies, API, both static apps, relative assets, GM setup, single-room limit, invite and authenticated BGM upload/playback/range.');
+  const renamed = await fetch(base + '/api/profile', { method: 'POST', headers, body: JSON.stringify({ nickname: '변경한 GM', requestId: randomUUID() }) });
+  assert.equal(renamed.status, 200); assert.equal((await renamed.json()).participant.nickname, '변경한 GM');
+  const newScene = await fetch(base + `/api/rooms/${room.id}/scenes`, { method: 'POST', headers, body: JSON.stringify({ name: '삭제할 장면', requestId: randomUUID() }) });
+  assert.equal(newScene.status, 201); const scene = await newScene.json();
+  const removed = await fetch(base + `/api/rooms/${room.id}/scenes/${scene.id}/delete`, { method: 'POST', headers, body: JSON.stringify({ version: scene.version, requestId: randomUUID() }) });
+  assert.equal(removed.status, 200); assert.equal((await removed.json()).ok, true);
+  console.log('Portable package PASS: v0.4.2, included Node runtime, SQLite, both static apps, GM setup, single-room limit, invite, authenticated BGM range, profile changes and scene deletion.');
 } finally {
   if (child.exitCode === null) child.kill();
   await exited;

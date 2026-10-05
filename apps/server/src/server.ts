@@ -11,7 +11,7 @@ import { readFileSync } from 'node:fs';
 import type { Attributes, BgmSource, Character, CharacterData, CharacterFile, Message, Participant, RoomBgm, RoomSnapshot, RoomSummary, Scene, ServerInfo, SessionResponse, Token } from '@coc/shared';
 import { parseCharacterFile, exportCharacterFile, validateCharacterData } from '@coc/character-format';
 import { rollPercentile, rollDice } from '@coc/coc-rules';
-import { decodeMapBundle, encodeMapBundle, validateScene } from '../../../packages/map-format/src/index.ts';
+import { decodeMapBundle, encodeMapBundle, readImageDimensions, validateScene } from '../../../packages/map-format/src/index.ts';
 import { createServer as createHttpsServer } from 'node:https';
 
 type Actor = { id: string; role: 'gm' | 'player'; nickname: string; roomId: string | null; tokenHash: string };
@@ -170,6 +170,25 @@ export function createServer(options: ServerOptions) {
     catch (e) { db.exec('ROLLBACK'); throw e; }
   };
   const assetMime = (buf: Buffer): string | null => buf.subarray(0, 8).equals(Buffer.from([137,80,78,71,13,10,26,10])) ? 'image/png' : buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff ? 'image/jpeg' : buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP' ? 'image/webp' : null;
+  const backgroundDimensions = (roomId:string,assetId:unknown):{width:number;height:number}|null=>{
+    if(typeof assetId!=='string')return null;
+    const row=db.prepare('SELECT mime,path FROM assets WHERE id=? AND roomId=?').get(assetId,roomId) as DbRow|undefined;
+    if(!row)return null;
+    try{return readImageDimensions(readFileSync(join(assetsDir,basename(String(row.path)))),String(row.mime));}catch{return null;}
+  };
+  db.exec('BEGIN IMMEDIATE');
+  try{
+    const changedRooms=new Set<string>();
+    for(const row of db.prepare('SELECT id,roomId,version,data FROM scenes ORDER BY createdAt,rowid').all() as DbRow[]){
+      let scene:Scene;try{scene=json<Scene>(row.data);}catch{continue;}
+      const dimensions=backgroundDimensions(String(row.roomId),scene.backgroundAssetId);
+      if(!dimensions||scene.width===dimensions.width&&scene.height===dimensions.height)continue;
+      const version=Number(row.version)+1;scene.width=dimensions.width;scene.height=dimensions.height;scene.version=version;
+      db.prepare('UPDATE scenes SET version=?,data=? WHERE id=?').run(version,JSON.stringify(scene),String(row.id));changedRooms.add(String(row.roomId));
+    }
+    for(const roomId of changedRooms)db.prepare('UPDATE rooms SET revision=revision+1,updatedAt=? WHERE id=?').run(now(),roomId);
+    db.exec('COMMIT');
+  }catch(e){db.exec('ROLLBACK');throw e;}
   const audioMime = (buf: Buffer): string | null => {
     if(buf.length>=12&&buf.toString('ascii',0,4)==='RIFF'&&buf.toString('ascii',8,12)==='WAVE')return 'audio/wav';
     if(buf.length>=4&&buf.toString('ascii',0,4)==='fLaC')return 'audio/flac';
@@ -183,10 +202,41 @@ export function createServer(options: ServerOptions) {
   const decodeData = (s: string) => { const m = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=]+)$/.exec(s); if (!m) fail(400, 'PNG, JPEG, WebP 이미지만 사용할 수 있습니다.', 'VALIDATION'); const match=m!; const b = Buffer.from(match[2], 'base64'); if (b.length > 10 * 1024 * 1024 || assetMime(b) !== match[1]) fail(400, '이미지 데이터가 올바르지 않습니다.', 'VALIDATION'); return { b, mime: match[1] }; };
 
   app.get('/api/health', (_req, res) => res.json({ ok: true }));
-  app.get('/api/info', (_req, res) => { const initialized = !!db.prepare("SELECT 1 FROM settings WHERE key='gmPassword'").get(); const isAdmin = /^Bearer\s+(.+)$/i.exec(_req.headers.authorization ?? '')?.[1]; const session = isAdmin ? db.prepare('SELECT role FROM sessions WHERE tokenHash=? AND expiresAt>?').get(hash(isAdmin), Date.now()) as DbRow | undefined : undefined; const address = httpServer.address(); const actualPort = typeof address === 'object' && address ? address.port : port; const info: ServerInfo = { initialized, host, port: actualPort, publicUrl, version: '0.3.0', ...(session?.role === 'gm' ? { dataDir } : {}) }; res.json(info); });
+  app.get('/api/info', (_req, res) => { const initialized = !!db.prepare("SELECT 1 FROM settings WHERE key='gmPassword'").get(); const isAdmin = /^Bearer\s+(.+)$/i.exec(_req.headers.authorization ?? '')?.[1]; const session = isAdmin ? db.prepare('SELECT role FROM sessions WHERE tokenHash=? AND expiresAt>?').get(hash(isAdmin), Date.now()) as DbRow | undefined : undefined; const address = httpServer.address(); const actualPort = typeof address === 'object' && address ? address.port : port; const info: ServerInfo = { initialized, host, port: actualPort, publicUrl, version: '0.4.2', ...(session?.role === 'gm' ? { dataDir } : {}) }; res.json(info); });
   app.post('/api/setup', route((req, res) => { if (db.prepare("SELECT 1 FROM settings WHERE key='gmPassword'").get()) return error(res, 409, '이미 초기 설정이 완료되었습니다.', 'CONFLICT'); const body = req.body ?? {}; if (typeof body.password !== 'string' || body.password.length < 12 || body.password.length > 200) return error(res, 400, '비밀번호는 12자 이상이어야 합니다.', 'VALIDATION'); const nickname = clamp(body.nickname || 'GM', 80); const salt = secret(16); db.exec('BEGIN IMMEDIATE'); try { db.prepare('INSERT INTO settings(key,value) VALUES(?,?)').run('gmSalt', salt); db.prepare('INSERT INTO settings(key,value) VALUES(?,?)').run('gmPassword', scryptSync(body.password, salt, 64).toString('hex')); db.prepare('INSERT INTO settings(key,value) VALUES(?,?)').run('gmNickname', nickname); db.exec('COMMIT'); } catch (e) { db.exec('ROLLBACK'); throw e; } res.status(201).json(issueSession({ id: 'gm', nickname, role: 'gm', online: true })); }));
   app.post('/api/login', route((req, res) => { const salt = db.prepare("SELECT value FROM settings WHERE key='gmSalt'").get() as DbRow | undefined, stored = db.prepare("SELECT value FROM settings WHERE key='gmPassword'").get() as DbRow | undefined; if (!salt || !stored || typeof req.body?.password !== 'string') return error(res, 400, '서버 초기 설정이 필요합니다.', 'UNINITIALIZED'); if(req.body.password.length>200)return error(res,400,'비밀번호 길이가 올바르지 않습니다.','VALIDATION'); const check = scryptSync(req.body.password, String(salt.value), 64).toString('hex'); if (!eq(check, String(stored.value))) return error(res, 401, '비밀번호가 올바르지 않습니다.', 'UNAUTHORIZED'); const nickname = String((db.prepare("SELECT value FROM settings WHERE key='gmNickname'").get() as DbRow).value); res.json(issueSession({ id: 'gm', nickname, role: 'gm', online: true })); }));
   app.post('/api/logout', auth, route((req, res) => { const actor=req.actor!; db.prepare('DELETE FROM sessions WHERE tokenHash=?').run(actor.tokenHash); io.sockets.sockets.forEach(s => { if (socketActors.get(s.id)?.tokenHash === actor.tokenHash) { s.emit('session:revoked'); s.disconnect(true); } }); res.json({ ok: true }); }));
+  app.post('/api/profile', auth, route((req,res)=>{
+    const a=req.actor!,requestId=String(req.body?.requestId??'');
+    if(!requestId||requestId.length>128)return error(res,400,'requestId가 필요합니다.','VALIDATION');
+    const actorKey=scopedActor(a,'global'),routeKey='profile:update';
+    const replay=db.prepare('SELECT response FROM idempotency WHERE actorId=? AND requestId=? AND route=?').get(actorKey,requestId,routeKey) as DbRow|undefined;
+    if(replay)return res.json(json(replay.response));
+    if(typeof req.body?.nickname!=='string')return error(res,400,'닉네임은 1자 이상 80자 이하여야 합니다.','VALIDATION');
+    const nickname=req.body.nickname.trim();
+    if(!nickname||nickname.length>80)return error(res,400,'닉네임은 1자 이상 80자 이하여야 합니다.','VALIDATION');
+    let result:{participant:Participant},roomIds:string[]=[];
+    db.exec('BEGIN IMMEDIATE');
+    try{
+      const concurrent=db.prepare('SELECT response FROM idempotency WHERE actorId=? AND requestId=? AND route=?').get(actorKey,requestId,routeKey) as DbRow|undefined;
+      if(concurrent){db.exec('COMMIT');return res.json(json(concurrent.response));}
+      if(a.role==='gm'){
+        db.prepare("INSERT INTO settings(key,value) VALUES('gmNickname',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(nickname);
+        roomIds=(db.prepare('SELECT id FROM rooms ORDER BY createdAt').all() as DbRow[]).map(room=>String(room.id));
+      }else{
+        const roomId=a.roomId;
+        if(!roomId||!db.prepare('UPDATE participants SET nickname=? WHERE id=? AND roomId=? AND kicked=0').run(nickname,a.id,roomId).changes)fail(403,'참가자 프로필을 변경할 수 없습니다.','FORBIDDEN');
+        roomIds=[String(roomId)];
+      }
+      for(const roomId of roomIds)db.prepare('UPDATE rooms SET revision=revision+1,updatedAt=? WHERE id=?').run(now(),roomId);
+      result={participant:{id:a.id,nickname,role:a.role,online:online.has(a.id)}};
+      db.prepare('INSERT INTO idempotency(actorId,requestId,route,response,createdAt) VALUES(?,?,?,?,?)').run(actorKey,requestId,routeKey,JSON.stringify(result),now());
+      db.exec('COMMIT');
+    }catch(e){db.exec('ROLLBACK');throw e;}
+    for(const socketActor of socketActors.values())if(socketActor.id===a.id&&socketActor.role===a.role)socketActor.nickname=nickname;
+    for(const roomId of roomIds)emitRoom(roomId);
+    res.json(result);
+  }));
   app.get('/api/rooms', auth, route((req, res) => { gm(req.actor); res.json((db.prepare('SELECT * FROM rooms ORDER BY updatedAt DESC').all() as DbRow[]).map(roomSummary)); }));
   app.post('/api/rooms', auth, route((req, res) => { gm(req.actor); const actor=req.actor!,name = clamp(req.body?.name, 100).trim(),rid=String(req.body?.requestId??''); if (!name) return error(res, 400, '방 이름을 입력하세요.', 'VALIDATION'); if(!rid||rid.length>128)return error(res,400,'requestId가 필요합니다.','VALIDATION');const prior=db.prepare('SELECT response FROM idempotency WHERE actorId=? AND requestId=? AND route=?').get(scopedActor(actor,'global'),rid,'rooms:create') as DbRow|undefined;if(prior)return res.status(201).json(json(prior.response));db.exec('BEGIN IMMEDIATE');try{const replay=db.prepare('SELECT response FROM idempotency WHERE actorId=? AND requestId=? AND route=?').get(scopedActor(actor,'global'),rid,'rooms:create') as DbRow|undefined;if(replay){db.exec('COMMIT');return res.status(201).json(json(replay.response));}if(Number((db.prepare('SELECT COUNT(*) AS count FROM rooms').get() as DbRow).count)>0){db.exec('ROLLBACK');return error(res,409,'이 서버에는 방을 하나만 만들 수 있습니다. 기존 방을 사용해 주세요.','SINGLE_ROOM_LIMIT');}const id=ID(),invite=secret(18),at=now();db.prepare('INSERT INTO rooms(id,name,createdAt,updatedAt,inviteHash,invite) VALUES(?,?,?,?,?,?)').run(id,name,at,at,hash(invite),invite);const result={id,name,updatedAt:at};db.prepare('INSERT INTO idempotency(actorId,requestId,route,response,createdAt) VALUES(?,?,?,?,?)').run(scopedActor(actor,'global'),rid,'rooms:create',JSON.stringify(result),at);db.exec('COMMIT');return res.status(201).json(result);}catch(e){try{db.exec('ROLLBACK');}catch{}throw e;} }));
   app.post('/api/join', route((req, res) => { let { invite, code, nickname, recoveryCode } = req.body ?? {}; if(typeof invite!=='string'&&typeof code==='string')invite=code;if(typeof invite==='string'){const input=invite.trim();try{const url=new URL(input);invite=url.searchParams.get('invite')??url.searchParams.get('code')??input;}catch{invite=input;}}if (typeof invite !== 'string' || !invite || typeof nickname !== 'string' || !nickname.trim()) return error(res, 400, '초대 코드와 닉네임을 입력하세요.', 'VALIDATION'); const room = db.prepare('SELECT * FROM rooms WHERE inviteHash=?').get(hash(invite)) as DbRow | undefined; if (!room) return error(res, 401, '초대 링크가 만료되었거나 올바르지 않습니다.', 'INVITE_INVALID'); const roomRow=room!; const rid=String(roomRow.id); let p: Participant, recovery: string | undefined; if (recoveryCode) { const candidates = db.prepare('SELECT * FROM participants WHERE roomId=? AND kicked=0').all(rid) as DbRow[]; const found = candidates.find(r => eq(String(r.recoveryHash), hash(recoveryCode))); if (!found) return error(res, 401, '복구 코드가 올바르지 않습니다.', 'RECOVERY_INVALID'); p = { id: String(found.id), nickname: String(found.nickname), role: 'player', online: true }; } else { recovery = secret(12); const id = ID(); db.prepare('INSERT INTO participants(id,roomId,nickname,recoveryHash,createdAt) VALUES(?,?,?,?,?)').run(id, rid, clamp(nickname.trim(), 80), hash(recovery), now()); p = { id, nickname: clamp(nickname.trim(), 80), role: 'player', online: true }; } res.status(201).json(issueSession(p, rid, recovery)); emitRoom(rid); }));
@@ -254,15 +304,82 @@ export function createServer(options: ServerOptions) {
     const result=persistMutation(a,rid,b.requestId,'rolls:create',()=>{const msg={id:ID(),senderId:a.id,sender,characterId,text,kind:'roll' as const,recipientId:recipient,createdAt:now(),roll,label};db.prepare('INSERT INTO messages(id,roomId,senderId,sender,characterId,text,kind,recipientId,createdAt,roll,label) VALUES(?,?,?,?,?,?,?,?,?,?,?)').run(msg.id,rid,msg.senderId,msg.sender,msg.characterId,msg.text,msg.kind,msg.recipientId,msg.createdAt,JSON.stringify(roll),label);return msg;});
     res.status(201).json(result);emitRoom(rid);
   }));
-  app.post('/api/rooms/:roomId/scenes',auth,route((req,res)=>{const a=req.actor!,rid=req.params.roomId;gm(a);roomAccess(a,rid);const result=persistMutation(a,rid,req.body?.requestId,'scenes:create',()=>{const id=ID(),source=req.body?.duplicateId?db.prepare('SELECT data FROM scenes WHERE id=? AND roomId=?').get(req.body.duplicateId,rid) as DbRow|undefined:undefined;const base=source?json<Scene>(source.data):{width:1600,height:900,grid:{enabled:true,size:50,color:'#ffffff'},backgroundAssetId:null,objects:[],tokens:[],gmNotes:'',version:1};const scene={...base,id,name:clamp(req.body?.name||'새 장면',100),version:1};db.prepare('INSERT INTO scenes(id,roomId,version,data,createdAt) VALUES(?,?,1,?,?)').run(id,rid,JSON.stringify(scene),now());return scene;});res.status(201).json(result);emitRoom(rid);}));
-  app.patch('/api/rooms/:roomId/scenes/:id',auth,route((req,res)=>{const a=req.actor!,rid=req.params.roomId;gm(a);roomAccess(a,rid);const routeKey=`scene:update:${req.params.id}`;const replay=getReplay<Scene>(a,rid,req.body?.requestId,routeKey);if(replay)return res.json(replay);const row=db.prepare('SELECT * FROM scenes WHERE id=? AND roomId=?').get(req.params.id,rid) as DbRow|undefined;if(!row)return error(res,404,'장면을 찾을 수 없습니다.');if(Number(req.body?.version)!==Number(row.version))return error(res,409,'다른 변경이 먼저 저장되었습니다.','VERSION_CONFLICT');const result=persistMutation(a,rid,req.body?.requestId,routeKey,()=>{const scene=validatedScene({...req.body.scene,id:req.params.id,version:Number(row.version)+1});const assets=[scene.backgroundAssetId,...scene.objects.map(o=>o.assetId),...scene.tokens.map(t=>t.assetId)].filter(Boolean) as string[];for(const asset of assets)if(!db.prepare('SELECT 1 FROM assets WHERE id=? AND roomId=?').get(asset,rid))fail(400,'장면에서 참조한 이미지가 없습니다.');for(const token of scene.tokens){if(token.ownerId&&token.ownerId!=='gm'&&!db.prepare('SELECT 1 FROM participants WHERE id=? AND roomId=? AND kicked=0').get(token.ownerId,rid))fail(400,'토큰 담당 참가자를 확인할 수 없습니다.');if(token.characterId&&!db.prepare('SELECT 1 FROM characters WHERE id=? AND roomId=?').get(token.characterId,rid))fail(400,'토큰 캐릭터를 확인할 수 없습니다.');}db.prepare('UPDATE scenes SET version=?,data=? WHERE id=? AND roomId=?').run(scene.version,JSON.stringify(scene),req.params.id,rid);return scene;});res.json(result);emitRoom(rid);}));
+  app.post('/api/rooms/:roomId/scenes',auth,route((req,res)=>{
+    const a=req.actor!,rid=req.params.roomId;gm(a);roomAccess(a,rid);
+    const result=persistMutation(a,rid,req.body?.requestId,'scenes:create',()=>{
+      const id=ID(),source=req.body?.duplicateId?db.prepare('SELECT data FROM scenes WHERE id=? AND roomId=?').get(req.body.duplicateId,rid) as DbRow|undefined:undefined;
+      const base:Scene=source?json<Scene>(source.data):{width:1600,height:900,grid:{enabled:true,size:50,color:'#ffffff'},backgroundAssetId:null,objects:[],tokens:[],gmNotes:'',version:1,id:'new-scene',name:'새 장면'};
+      const dimensions=backgroundDimensions(rid,base.backgroundAssetId);
+      const scene={...base,...(dimensions??{}),id,name:clamp(req.body?.name||'새 장면',100),version:1};
+      db.prepare('INSERT INTO scenes(id,roomId,version,data,createdAt) VALUES(?,?,1,?,?)').run(id,rid,JSON.stringify(scene),now());return scene;
+    });
+    res.status(201).json(result);emitRoom(rid);
+  }));
+  app.patch('/api/rooms/:roomId/scenes/:id',auth,route((req,res)=>{
+    const a=req.actor!,rid=req.params.roomId;gm(a);roomAccess(a,rid);const routeKey=`scene:update:${req.params.id}`;
+    const replay=getReplay<Scene>(a,rid,req.body?.requestId,routeKey);if(replay)return res.json(replay);
+    const row=db.prepare('SELECT * FROM scenes WHERE id=? AND roomId=?').get(req.params.id,rid) as DbRow|undefined;
+    if(!row)return error(res,404,'장면을 찾을 수 없습니다.');
+    if(Number(req.body?.version)!==Number(row.version))return error(res,409,'다른 변경이 먼저 저장되었습니다.','VERSION_CONFLICT');
+    const currentScene=json<Scene>(row.data);
+    const result=persistMutation(a,rid,req.body?.requestId,routeKey,()=>{
+      const input={...(req.body?.scene??{}),id:req.params.id,version:Number(row.version)+1};
+      const dimensions=backgroundDimensions(rid,input.backgroundAssetId);
+      const submitted=validatedScene({...input,...(dimensions??{})});
+      const oldTokens=new Map(currentScene.tokens.map(token=>[token.id,token]));
+      const sameTokenContent=(left:Token,right:Token)=>{const {version:_leftVersion,...leftContent}=left;const {version:_rightVersion,...rightContent}=right;return JSON.stringify(leftContent)===JSON.stringify(rightContent);};
+      const scene:Scene={...submitted,tokens:submitted.tokens.map(token=>{
+        const old=oldTokens.get(token.id);
+        let nextVersion:number;
+        if(old)nextVersion=sameTokenContent(old,token)?old.version:old.version+1;
+        else nextVersion=Math.max(submitted.version,token.version+1);
+        if(nextVersion>1_000_000)fail(409,'토큰 버전 한도에 도달했습니다.','VERSION_EXHAUSTED');
+        return{...token,version:nextVersion};
+      })};
+      const assets=[scene.backgroundAssetId,...scene.objects.map(o=>o.assetId),...scene.tokens.map(t=>t.assetId)].filter(Boolean) as string[];
+      for(const asset of assets)if(!db.prepare('SELECT 1 FROM assets WHERE id=? AND roomId=?').get(asset,rid))fail(400,'장면에서 참조한 이미지가 없습니다.');
+      for(const token of scene.tokens){if(token.ownerId&&token.ownerId!=='gm'&&!db.prepare('SELECT 1 FROM participants WHERE id=? AND roomId=? AND kicked=0').get(token.ownerId,rid))fail(400,'토큰 담당 참가자를 확인할 수 없습니다.');if(token.characterId&&!db.prepare('SELECT 1 FROM characters WHERE id=? AND roomId=?').get(token.characterId,rid))fail(400,'토큰 캐릭터를 확인할 수 없습니다.');}
+      db.prepare('UPDATE scenes SET version=?,data=? WHERE id=? AND roomId=?').run(scene.version,JSON.stringify(scene),req.params.id,rid);return scene;
+    });
+    res.json(result);emitRoom(rid);
+  }));
   app.post('/api/rooms/:roomId/scenes/:id/publish',auth,route((req,res)=>{const a=req.actor!,rid=req.params.roomId;gm(a);roomAccess(a,rid);if(!db.prepare('SELECT 1 FROM scenes WHERE id=? AND roomId=?').get(req.params.id,rid))return error(res,404,'장면을 찾을 수 없습니다.');const out=persistMutation(a,rid,req.body?.requestId,`scene:publish:${req.params.id}`,()=>{db.prepare('UPDATE rooms SET activeSceneId=? WHERE id=?').run(req.params.id,rid);return{ok:true};});res.json(out);emitRoom(rid);}));
+  app.post('/api/rooms/:roomId/scenes/:id/delete',auth,route((req,res)=>{
+    const a=req.actor!,rid=req.params.roomId;gm(a);roomAccess(a,rid);
+    const routeKey=`scene:delete:${req.params.id}`,replay=getReplay<{ok:boolean;activeSceneId:string|null}>(a,rid,req.body?.requestId,routeKey);
+    if(replay)return res.json(replay);
+    const current=db.prepare('SELECT version FROM scenes WHERE id=? AND roomId=?').get(req.params.id,rid) as DbRow|undefined;
+    if(!current)return error(res,404,'장면을 찾을 수 없습니다.');
+    if(!Number.isInteger(Number(req.body?.version))||Number(req.body.version)!==Number(current.version))return error(res,409,'장면이 다른 곳에서 변경되었습니다.','VERSION_CONFLICT');
+    const result=persistMutation(a,rid,req.body?.requestId,routeKey,()=>{
+      const room=db.prepare('SELECT activeSceneId FROM rooms WHERE id=?').get(rid) as DbRow;
+      const activeSceneId=String(room.activeSceneId??'')===req.params.id
+        ? ((db.prepare('SELECT id FROM scenes WHERE roomId=? AND id<>? ORDER BY createdAt,rowid LIMIT 1').get(rid,req.params.id) as DbRow|undefined)?.id as string|undefined)??null
+        : room.activeSceneId?String(room.activeSceneId):null;
+      db.prepare('DELETE FROM scenes WHERE id=? AND roomId=?').run(req.params.id,rid);
+      if(String(room.activeSceneId??'')===req.params.id)db.prepare('UPDATE rooms SET activeSceneId=? WHERE id=?').run(activeSceneId,rid);
+      return{ok:true,activeSceneId};
+    });
+    res.json(result);emitRoom(rid);
+  }));
   app.post('/api/rooms/:roomId/scenes/:id/tokens',auth,route((req,res)=>{const a=req.actor!,rid=req.params.roomId;gm(a);roomAccess(a,rid);const row=db.prepare('SELECT * FROM scenes WHERE id=? AND roomId=?').get(req.params.id,rid) as DbRow|undefined;if(!row)return error(res,404,'장면을 찾을 수 없습니다.');const result=persistMutation(a,rid,req.body?.requestId,`token:create:${req.params.id}`,()=>{const scene=json<Scene>(row.data),body=req.body??{},token:Token={id:ID(),name:clamp(body.name||'토큰',80),x:Number(body.x)||0,y:Number(body.y)||0,size:Number(body.size)||112,color:clamp(body.color||'#7c5cff',20),characterId:body.characterId??null,ownerId:body.ownerId??null,layer:body.layer==='gm'?'gm':'public',version:1};scene.tokens.push(token);scene.version++;const clean=validatedScene(scene);const added=clean.tokens.find(t=>t.id===token.id)!;if(added.ownerId&&added.ownerId!=='gm'&&!db.prepare('SELECT 1 FROM participants WHERE id=? AND roomId=? AND kicked=0').get(added.ownerId,rid))fail(400,'토큰 담당 참가자를 확인할 수 없습니다.');if(added.characterId&&!db.prepare('SELECT 1 FROM characters WHERE id=? AND roomId=?').get(added.characterId,rid))fail(400,'토큰 캐릭터를 확인할 수 없습니다.');db.prepare('UPDATE scenes SET version=?,data=? WHERE id=?').run(clean.version,JSON.stringify(clean),req.params.id);return added;});res.status(201).json(result);emitRoom(rid);}));
   app.patch('/api/rooms/:roomId/scenes/:id/tokens/:tokenId',auth,route((req,res)=>{const a=req.actor!,rid=req.params.roomId;roomAccess(a,rid);const routeKey=`token:update:${req.params.id}:${req.params.tokenId}`;const row=db.prepare('SELECT * FROM scenes WHERE id=? AND roomId=?').get(req.params.id,rid) as DbRow|undefined;if(!row)return error(res,404,'장면을 찾을 수 없습니다.');const scene=json<Scene>(row.data),token=scene.tokens.find(t=>t.id===req.params.tokenId);if(!token)return error(res,404,'토큰을 찾을 수 없습니다.');if(a.role!=='gm'&&(String(db.prepare('SELECT activeSceneId FROM rooms WHERE id=?').get(rid)?.activeSceneId)!==req.params.id||token.layer!=='public'||token.ownerId!==a.id||Object.keys(req.body??{}).some(k=>!['x','y','version','requestId'].includes(k))))return error(res,403,'이 토큰을 이동할 수 없습니다.');const replay=getReplay<Token>(a,rid,req.body?.requestId,routeKey);if(replay)return res.json(replay);if(Number(req.body?.version)!==Number(token.version))return error(res,409,'토큰이 다른 곳에서 변경되었습니다.','VERSION_CONFLICT');const result=persistMutation(a,rid,req.body?.requestId,routeKey,()=>{for(const k of ['x','y','ownerId','characterId','name','size','color','layer'] as const)if(k in req.body)Object.assign(token,{[k]:req.body[k]});token.version++;scene.version++;const clean=validatedScene(scene);const changed=clean.tokens.find(t=>t.id===token.id)!;if(changed.ownerId&&changed.ownerId!=='gm'&&!db.prepare('SELECT 1 FROM participants WHERE id=? AND roomId=? AND kicked=0').get(changed.ownerId,rid))fail(400,'토큰 담당 참가자를 확인할 수 없습니다.');if(changed.characterId&&!db.prepare('SELECT 1 FROM characters WHERE id=? AND roomId=?').get(changed.characterId,rid))fail(400,'토큰 캐릭터를 확인할 수 없습니다.');db.prepare('UPDATE scenes SET version=?,data=? WHERE id=?').run(clean.version,JSON.stringify(clean),req.params.id);return changed;});res.json(result);emitRoom(rid);}));
   app.post('/api/rooms/:roomId/assets',auth,route((req,res)=>{const a=req.actor!,rid=req.params.roomId;gm(a);roomAccess(a,rid);const {b,mime}=decodeData(String(req.body?.dataUrl??''));const visibility=req.body?.visibility==='gm'?'gm':'public';const result=persistMutation(a,rid,req.body?.requestId,'assets:create',()=>{const id=ID(),fileName=`${id}${mime==='image/png'?'.png':mime==='image/jpeg'?'.jpg':'.webp'}`;writeFileSync(join(assetsDir,fileName),b,{flag:'wx'});db.prepare('INSERT INTO assets(id,roomId,mime,path,visibility,createdAt) VALUES(?,?,?,?,?,?)').run(id,rid,mime,fileName,visibility,now());return{id,url:`/api/rooms/${rid}/assets/${id}`};});res.status(201).json(result);emitRoom(rid);}));
   app.get('/api/rooms/:roomId/assets/:id',auth,route(async(req,res)=>{const a=req.actor!,rid=req.params.roomId;roomAccess(a,rid);const row=db.prepare('SELECT * FROM assets WHERE id=? AND roomId=?').get(req.params.id,rid) as DbRow|undefined;if(!row)return error(res,404,'이미지를 찾을 수 없습니다.');if(a.role!=='gm'){const room=db.prepare('SELECT activeSceneId FROM rooms WHERE id=?').get(rid) as DbRow;const scene=room.activeSceneId?db.prepare('SELECT data FROM scenes WHERE id=? AND roomId=?').get(String(room.activeSceneId),rid) as DbRow|undefined:undefined;const s=scene?json<Scene>(scene.data):undefined;const refs=s?[s.backgroundAssetId,...s.objects.filter(o=>o.layer==='public').map(o=>o.assetId),...s.tokens.filter(t=>t.layer==='public').map(t=>t.assetId)].filter(Boolean):[];if(!refs.includes(req.params.id))return error(res,404,'이미지를 찾을 수 없습니다.');}try{const b=await readFile(join(assetsDir,basename(String(row.path))));res.type(String(row.mime)).send(b);}catch{return error(res,404,'이미지를 찾을 수 없습니다.');}}));
   app.get('/api/rooms/:roomId/scenes/:id/export',auth,route(async(req,res)=>{const a=req.actor!,rid=req.params.roomId;gm(a);roomAccess(a,rid);const row=db.prepare('SELECT data FROM scenes WHERE id=? AND roomId=?').get(req.params.id,rid) as DbRow|undefined;if(!row)return error(res,404,'장면을 찾을 수 없습니다.');const scene=json<Scene>(row.data);const portableScene={...scene,tokens:scene.tokens.map(t=>({...t,characterId:null,ownerId:null}))};const ids=[scene.backgroundAssetId,...scene.objects.map(o=>o.assetId),...scene.tokens.map(t=>t.assetId)].filter(Boolean) as string[];const assets:Record<string,Uint8Array>={},manifest:Record<string,{path:string;mime:string}>={};for(const id of ids){const ar=db.prepare('SELECT * FROM assets WHERE id=? AND roomId=?').get(id,rid) as DbRow|undefined;if(!ar)fail(400,'맵 이미지가 누락되었습니다.');const assetRow=ar!;const bytes=await readFile(join(assetsDir,basename(String(assetRow.path))));assets[id]=new Uint8Array(bytes);manifest[id]={path:`assets/${id}${extname(String(assetRow.path))}`,mime:String(assetRow.mime)};}const zip=encodeMapBundle({manifest:{format:'coc-map',schemaVersion:1,scene:portableScene,assets:manifest},assets});res.setHeader('Content-Type','application/zip');res.setHeader('Content-Disposition',`attachment; filename="scene-${req.params.id}.cocmap.zip"`);res.send(Buffer.from(zip));}));
-  app.post('/api/rooms/:roomId/maps/import',auth,express.raw({type:['application/octet-stream','application/zip'],limit:'25mb'}),route(async(req,res)=>{const a=req.actor!,rid=req.params.roomId;gm(a);roomAccess(a,rid);let bundle;try{bundle=decodeMapBundle(new Uint8Array(req.body as Buffer));}catch(e){return error(res,400,(e as Error).message,'VALIDATION');}const result=persistMutation(a,rid,req.headers['x-request-id'],'maps:import',()=>{const mapping=new Map<string,string>();for(const oldId of Object.keys(bundle.assets))mapping.set(oldId,ID());const original=bundle.manifest.scene;const scene=validatedScene({...original,id:ID(),version:1,backgroundAssetId:original.backgroundAssetId?(mapping.get(original.backgroundAssetId)??null):null,tokens:original.tokens.map(t=>({...t,id:ID(),ownerId:null,characterId:null,assetId:t.assetId?(mapping.get(t.assetId)??undefined):undefined})),objects:original.objects.map(o=>({...o,id:ID(),assetId:o.assetId?(mapping.get(o.assetId)??undefined):undefined}))});for(const [oldId,newId] of mapping){const meta=bundle.manifest.assets[oldId],bytes=Buffer.from(bundle.assets[oldId]);const mime=assetMime(bytes);if(!mime||mime!==meta.mime)fail(400,'이미지 서명이 올바르지 않습니다.');const ext=mime==='image/png'?'.png':mime==='image/jpeg'?'.jpg':'.webp',fileName=`${newId}${ext}`,path=join(assetsDir,fileName);writeFileSync(path,bytes,{flag:'wx'});db.prepare('INSERT INTO assets(id,roomId,mime,path,visibility,createdAt) VALUES(?,?,?,?,?,?)').run(newId,rid,mime,fileName,'gm',now());}db.prepare('INSERT INTO scenes(id,roomId,version,data,createdAt) VALUES(?,?,1,?,?)').run(scene.id,rid,JSON.stringify(scene),now());return scene;});res.status(201).json(result);emitRoom(rid);}));
+  app.post('/api/rooms/:roomId/maps/import',auth,express.raw({type:['application/octet-stream','application/zip'],limit:'25mb'}),route(async(req,res)=>{
+    const a=req.actor!,rid=req.params.roomId;gm(a);roomAccess(a,rid);let bundle;
+    try{bundle=decodeMapBundle(new Uint8Array(req.body as Buffer));}catch(e){return error(res,400,(e as Error).message,'VALIDATION');}
+    const result=persistMutation(a,rid,req.headers['x-request-id'],'maps:import',()=>{
+      const mapping=new Map<string,string>();for(const oldId of Object.keys(bundle.assets))mapping.set(oldId,ID());
+      const original=bundle.manifest.scene,oldBackgroundId=original.backgroundAssetId,oldBackgroundMeta=oldBackgroundId?bundle.manifest.assets[oldBackgroundId]:undefined;
+      const dimensions=oldBackgroundId&&oldBackgroundMeta?readImageDimensions(Buffer.from(bundle.assets[oldBackgroundId]),oldBackgroundMeta.mime):null;
+      const scene=validatedScene({...original,...(dimensions??{}),id:ID(),version:1,backgroundAssetId:oldBackgroundId?(mapping.get(oldBackgroundId)??null):null,tokens:original.tokens.map(t=>({...t,id:ID(),ownerId:null,characterId:null,assetId:t.assetId?(mapping.get(t.assetId)??undefined):undefined})),objects:original.objects.map(o=>({...o,id:ID(),assetId:o.assetId?(mapping.get(o.assetId)??undefined):undefined}))});
+      for(const [oldId,newId] of mapping){const meta=bundle.manifest.assets[oldId],bytes=Buffer.from(bundle.assets[oldId]);const mime=assetMime(bytes);if(!mime||mime!==meta.mime)fail(400,'이미지 서명이 올바르지 않습니다.');const ext=mime==='image/png'?'.png':mime==='image/jpeg'?'.jpg':'.webp',fileName=`${newId}${ext}`,path=join(assetsDir,fileName);writeFileSync(path,bytes,{flag:'wx'});db.prepare('INSERT INTO assets(id,roomId,mime,path,visibility,createdAt) VALUES(?,?,?,?,?,?)').run(newId,rid,mime,fileName,'gm',now());}
+      db.prepare('INSERT INTO scenes(id,roomId,version,data,createdAt) VALUES(?,?,1,?,?)').run(scene.id,rid,JSON.stringify(scene),now());return scene;
+    });
+    res.status(201).json(result);emitRoom(rid);
+  }));
   app.get('/api',(_req,res)=>res.json({name:'CoC self-host server'}));
   app.use((req,res)=>error(res,404,'요청한 주소를 찾을 수 없습니다.','NOT_FOUND'));
   app.use((err: Error & { status?: number; type?: string },_req:Request,res:Response,_next:NextFunction)=>error(res,err.status??500,err.status===400?'요청 JSON을 읽을 수 없습니다.':err.message||'서버 오류',err.status===400?'VALIDATION':undefined));

@@ -23,7 +23,7 @@ export interface Grid { enabled: boolean; size: number; color: string; snap?: bo
 export interface MapPoint { x: number; y: number }
 export interface MapObject {
   id: string; type: 'rect' | 'line' | 'text' | 'image' | 'path'; layer: 'public' | 'gm';
-  x: number; y: number; width: number; height: number; rotation: number; color: string; text: string; assetId?: string; points?: MapPoint[]; opacity?: number;
+  x: number; y: number; width: number; height: number; rotation: number; color: string; text: string; assetId?: string; points?: MapPoint[]; opacity?: number; strokeWidth?: number;
 }
 export interface Token { id: string; name: string; x: number; y: number; size: number; color: string; characterId: string | null; ownerId: string | null; layer: 'public' | 'gm'; version: number; assetId?: string }
 export interface Scene { id: string; name: string; width: number; height: number; grid: Grid; backgroundAssetId: string | null; objects: MapObject[]; tokens: Token[]; gmNotes?: string; version: number }

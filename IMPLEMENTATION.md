@@ -2,6 +2,25 @@
 
 All agents read PLAN.md. Stack: Node 24 built-in node:sqlite, Express 5, Socket.IO 4, React 19 + Vite + TypeScript, fflate ZIP. No native node modules. Root owns package.json, tsconfig.json, packages/shared, integration tests, deployment scripts/docs. Keep your changes in assigned folders. All shared types are in @coc/shared (packages/shared/src/index.ts). ES modules throughout.
 
+## 0.4.2 additions
+
+The map SVG sits inside a grid surface with max-content dimensions and 100% minimum width/height. The surface fills the viewport when the map is smaller, centering the map on each axis, and expands to contain the full SVG when zoomed larger. Viewport alignment stays start/block so oversized content never gets a negative scroll origin. Fit calculations subtract SVG borders to avoid unnecessary scrollbars. SVG screen matrices account for the centered offset in all drawing and pointer gestures.
+
+## 0.4.1 additions
+
+Map inspector space is always reserved, including an empty selection placeholder, and controls scroll within it. SVG origin alignment must explicitly override legacy place-items centering in the scroll viewport. Viewport padding accepts hand/right/middle/Space pointer panning; pan events bubble to one viewport move/up handler. Undo/redo toolbar buttons and keyboard shortcuts ignore editable fields, IME composition, active gestures, disconnected state and in-flight writes.
+
+Map history is per scene and local to the current browser session, with 50 undo/redo entries. Only acknowledged map edits are recorded. Each entry stores field-level scene/grid/object/token differences, while insert/delete snapshots retain IDs and array order. Replay fetches the latest room snapshot, checks expected changed fields, merges unrelated edits, and persists via the usual optimistic-version and idempotent mutation paths. GM replay uses scene PATCH; participants may replay only owned token x/y changes through token PATCH. Versions remain server-owned: GM scene PATCH keeps unchanged token versions, increments changed ones, and gives restored tokens a newer version. Reload/logout discard local history; room/scene/character deletion, chat, dice, zoom and panning are outside its scope.
+
+## 0.4.0 additions
+
+Map SVG dimensions use world pixels multiplied by the local zoom, with no inherited maximum height and no percentage-width dependency. Fit view preserves the background aspect ratio; 1:1 means one original pixel per CSS pixel. Wheel zoom preserves the pointer anchor. World bounds clip drawings and full-world grid overlays. Draw style is selected before drawing, with optional MapObject.strokeWidth (1..64) and opacity (0..1). Text is entered in a readable map editor rather than a browser dialog. Token labels have bounded font sizes and wrap long content.
+
+Scene dimensions derive from PNG/JPEG/WebP background headers on the server; blank new scenes use 1600x900, and existing blank scenes retain their saved dimensions. Valid background dimensions allow 1..20,000 pixels. Client scene settings expose name and read-only background dimensions and close after successful save. Roll character selection is independent from the character sheet window. Self-profile names synchronize through room revisions and update stored client session metadata.
+
+- POST /api/profile {nickname,requestId} -> {participant}; authenticated self only; trims 1..80 characters, preserves sessions/recovery codes and historical message names, supports idempotent retries.
+- POST /api/rooms/:roomId/scenes/:id/delete {version,requestId} -> {ok:true,activeSceneId}; GM only; transactionally removes the scene, changes the active scene to a remaining scene or null, and synchronizes members. Replay is checked before missing/version checks.
+
 ## 0.3.0 additions
 
 Map gestures preview with requestAnimationFrame and persist once on pointer release. Keep drawing tools active, place objects at the pointer, allow drag rotation and numeric rotation, optional MapObject.opacity (0..1), expanded freehand hit regions, and anchored scrollable map zoom/panning. Default token size is 112; all token labels scale with its size and the SVG viewport. Scene settings are supplied to MapBoard as sceneSettings beside drawing tools. Initialized servers default to the player join gate, with explicit GM login.

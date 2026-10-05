@@ -1,5 +1,6 @@
 import { strFromU8, strToU8, Unzip, UnzipInflate, UnzipPassThrough, zipSync } from 'fflate';
 import type { MapBundle, MapManifest, MapObject, Scene, Token } from '@coc/shared';
+export { readImageDimensions } from './image-size.ts';
 
 const MAX_ARCHIVE = 25 * 1024 * 1024;
 const MAX_EXPANDED = 50 * 1024 * 1024;
@@ -37,8 +38,8 @@ export function validateScene(input: unknown): Scene {
   if (!validId(input.id)) fail('장면 ID가 올바르지 않습니다.');
   const id = input.id;
   const name = boundedString(input.name, 120, '장면 이름');
-  const width = boundedNumber(input.width, 64, 20000, '장면 너비');
-  const height = boundedNumber(input.height, 64, 20000, '장면 높이');
+  const width = boundedNumber(input.width, 1, 20000, '장면 너비');
+  const height = boundedNumber(input.height, 1, 20000, '장면 높이');
   const version = boundedInteger(input.version, 0, 1_000_000, '장면 버전');
   const bg = input.backgroundAssetId;
   if (bg !== null && bg !== undefined && !validId(bg)) fail('배경 이미지 참조가 올바르지 않습니다.');
@@ -55,6 +56,7 @@ export function validateScene(input: unknown): Scene {
     const assetId = entry.assetId;
     if (assetId !== undefined && !validId(assetId)) fail('오브젝트 이미지 참조가 올바르지 않습니다.');
     const opacity = entry.opacity === undefined ? undefined : boundedNumber(entry.opacity, 0, 1, '오브젝트 불투명도');
+    const strokeWidth = entry.strokeWidth === undefined ? undefined : boundedNumber(entry.strokeWidth, 1, 64, '오브젝트 선 너비');
     if (!validId(entry.id)) fail(`오브젝트 ${index + 1} ID가 올바르지 않습니다.`);
     let points: MapObject['points'];
     if (entry.points !== undefined) {
@@ -68,7 +70,7 @@ export function validateScene(input: unknown): Scene {
     return { id: entry.id, type: entry.type as MapObject['type'], layer: entry.layer,
       x: boundedNumber(entry.x, -100000, 100000, '오브젝트 X'), y: boundedNumber(entry.y, -100000, 100000, '오브젝트 Y'),
       width: boundedNumber(entry.width, 0, 20000, '오브젝트 너비'), height: boundedNumber(entry.height, 0, 20000, '오브젝트 높이'),
-      rotation: boundedNumber(entry.rotation, -36000, 36000, '오브젝트 회전'), color, text: boundedString(entry.text, 10000, '오브젝트 텍스트'), ...(assetId ? { assetId: assetId as string } : {}), ...(points ? { points } : {}), ...(opacity !== undefined ? { opacity } : {}) };
+      rotation: boundedNumber(entry.rotation, -36000, 36000, '오브젝트 회전'), color, text: boundedString(entry.text, 10000, '오브젝트 텍스트'), ...(assetId ? { assetId: assetId as string } : {}), ...(points ? { points } : {}), ...(opacity !== undefined ? { opacity } : {}), ...(strokeWidth !== undefined ? { strokeWidth } : {}) };
   });
   const tokens: Token[] = rawTokens.map((entry, index) => {
     if (!isRecord(entry)) fail(`토큰 ${index + 1}이 올바르지 않습니다.`);

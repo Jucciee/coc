@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { strToU8, zipSync } from 'fflate';
 import type { MapBundle } from '@coc/shared';
-import { decodeMapBundle, encodeMapBundle, validateScene } from '../src/index.ts';
+import { decodeMapBundle, encodeMapBundle, readImageDimensions, validateScene } from '../src/index.ts';
 
 const png = Uint8Array.from([137,80,78,71,13,10,26,10,0,0,0,0]);
 function bundle(): MapBundle {
@@ -32,6 +32,69 @@ test('object opacity is optional for legacy maps and bounded from zero to one', 
   for (const opacity of [-0.01, 1.01, Number.NaN]) {
     assert.throws(() => validateScene({ ...scene, objects: [{ ...scene.objects[0], opacity }] }), /불투명도/);
   }
+});
+
+test('stroke width is optional for legacy scenes and preserved when present', () => {
+  const source = bundle();
+  source.manifest.scene.objects[0]!.strokeWidth = 8;
+  const decoded = decodeMapBundle(encodeMapBundle(source)).manifest.scene;
+  assert.equal(decoded.objects[0]?.strokeWidth, 8);
+  const legacy = bundle().manifest.scene;
+  assert.equal(validateScene(legacy).objects[0]?.strokeWidth, undefined);
+  for (const strokeWidth of [0, 64.1, Number.NaN, Number.POSITIVE_INFINITY]) {
+    assert.throws(() => validateScene({ ...legacy, objects: [{ ...legacy.objects[0], strokeWidth }] }), /선 너비/);
+  }
+});
+
+test('scene dimensions allow one-pixel and 20,000-pixel backgrounds', () => {
+  const scene = bundle().manifest.scene;
+  assert.deepEqual([validateScene({ ...scene, width: 1, height: 1 }).width, validateScene({ ...scene, width: 20000, height: 20000 }).height], [1, 20000]);
+  assert.throws(() => validateScene({ ...scene, width: 0 }), /너비/);
+  assert.throws(() => validateScene({ ...scene, height: 20001 }), /높이/);
+});
+
+test('image dimension reader supports a one-pixel PNG and PNG IHDR bounds', () => {
+  const onePixelPng = Uint8Array.from(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADUlEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC', 'base64'));
+  assert.deepEqual(readImageDimensions(onePixelPng, 'image/png'), { width: 1, height: 1 });
+  const oversized = new Uint8Array(onePixelPng);
+  new DataView(oversized.buffer).setUint32(16, 20001, false);
+  assert.equal(readImageDimensions(oversized, 'image/png'), null);
+  assert.equal(readImageDimensions(png, 'image/png'), null);
+});
+
+function jpegFrame(marker: number, width: number, height: number): Uint8Array {
+  return Uint8Array.from([0xff, 0xd8, 0xff, 0xe0, 0, 4, 1, 2, 0xff, marker, 0, 10, 8,
+    height >> 8, height & 255, width >> 8, width & 255, 1, 0x11, 0, 0xff, 0xd9]);
+}
+
+function webpChunk(kind: string, data: number[]): Uint8Array {
+  const size = data.length;
+  const paddedSize = size + (size & 1);
+  const bytes = new Uint8Array(12 + 8 + paddedSize);
+  bytes.set([...'RIFF'].map(char => char.charCodeAt(0)), 0);
+  new DataView(bytes.buffer).setUint32(4, bytes.length - 8, true);
+  bytes.set([...'WEBP'].map(char => char.charCodeAt(0)), 8);
+  bytes.set([...kind].map(char => char.charCodeAt(0)), 12);
+  new DataView(bytes.buffer).setUint32(16, size, true);
+  bytes.set(data, 20);
+  return bytes;
+}
+
+test('image dimension reader supports baseline and progressive JPEG SOF markers', () => {
+  assert.deepEqual(readImageDimensions(jpegFrame(0xc0, 320, 240), 'image/jpeg'), { width: 320, height: 240 });
+  assert.deepEqual(readImageDimensions(jpegFrame(0xc2, 640, 480), 'image/jpeg'), { width: 640, height: 480 });
+  assert.equal(readImageDimensions(jpegFrame(0xc2, 0, 1), 'image/jpeg'), null);
+  assert.equal(readImageDimensions(Uint8Array.from([0xff, 0xd8, 0xff, 0xc0, 0, 12]), 'image/jpeg'), null);
+});
+
+test('image dimension reader supports WebP extended, lossless, and lossy headers', () => {
+  const extended = [0, 0, 0, 0, 99, 0, 0, 199, 0, 0];
+  assert.deepEqual(readImageDimensions(webpChunk('VP8X', extended), 'image/webp'), { width: 100, height: 200 });
+  // VP8L packs width-1 into bits 0..13 and height-1 into bits 14..27.
+  assert.deepEqual(readImageDimensions(webpChunk('VP8L', [0x2f, 9, 0, 0, 0]), 'image/webp'), { width: 10, height: 1 });
+  assert.deepEqual(readImageDimensions(webpChunk('VP8 ', [0, 0, 0, 0x9d, 1, 0x2a, 50, 0, 25, 0]), 'image/webp'), { width: 50, height: 25 });
+  assert.equal(readImageDimensions(webpChunk('VP8X', [0, 0, 0, 0, 0xff, 0xff, 0xff, 0, 0, 0]), 'image/webp'), null);
+  assert.equal(readImageDimensions(new Uint8Array([82, 73, 70, 70]), 'image/webp'), null);
 });
 
 test('path traversal, missing assets, and spoofed image signatures are rejected', () => {

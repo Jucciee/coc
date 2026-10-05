@@ -115,7 +115,7 @@ try {
   await writeFile(backgroundFile, Buffer.from(backgroundData, 'base64'));
   await gm.getByTestId('map-background-upload').setInputFiles(backgroundFile);
   await expect(gm.getByTestId('map-canvas')).toHaveAttribute('viewBox', '0 0 960 640');
-  await expect(gm.locator('.map-stage > image')).toHaveAttribute('preserveAspectRatio', 'xMidYMid meet');
+  await expect(gm.locator('.map-stage image').first()).toHaveAttribute('preserveAspectRatio', 'none');
   const stored = await gm.evaluate(() => JSON.parse(localStorage.getItem('coc-tabletop-session-v1') || '{}'));
   const roomId = new URL(gm.url()).searchParams.get('room')!;
   const api = async <T = any,>(path: string, token = stored.token, body?: unknown, method = body ? 'POST' : 'GET'): Promise<T> => {
@@ -301,8 +301,9 @@ try {
   await expect(gm.getByTestId(`map-object-${firstPath.id}`)).toHaveClass(/selected/);
   await gm.getByTestId('map-tool-text').click();
   const textAt = await mapPoint(700, 160);
-  gm.once('dialog', dialog => dialog.accept('선택한 위치의 메모'));
   await gm.mouse.click(textAt.x, textAt.y);
+  await gm.getByTestId('map-text-input').fill('선택한 위치의 메모');
+  await gm.getByTestId('map-text-input').press('Enter');
   await expect.poll(async () => (await api<RoomSnapshot>(`/api/rooms/${roomId}/state`)).scenes[0].objects.find(o => o.type === 'text')?.text).toBe('선택한 위치의 메모');
   const textObject = (await api<RoomSnapshot>(`/api/rooms/${roomId}/state`)).scenes[0].objects.find(o => o.type === 'text')!;
   assert.ok(Math.abs(textObject.x - 700) < 1 && Math.abs(textObject.y - 160) < 1);
@@ -316,13 +317,14 @@ try {
   await drag(gm, gm.getByTestId('map-token-resize'), 20, 0);
   await expect.poll(async () => (await api<RoomSnapshot>(`/api/rooms/${roomId}/state`)).scenes[0].tokens[0].size).toBeGreaterThan(moved.size);
   await expect.poll(async () => Number(await gm.getByTestId(`map-token-${moved.id}`).locator('.map-token-name').getAttribute('font-size'))).toBeGreaterThan(tokenFontBefore);
+  await gm.getByTestId('map-zoom-reset').click();
   const viewportBox = await gm.getByTestId('map-viewport').boundingBox(); assert.ok(viewportBox);
   await gm.mouse.move(viewportBox.x + viewportBox.width / 2, viewportBox.y + viewportBox.height / 2);
   await gm.keyboard.down('Control'); await gm.mouse.wheel(0, -120); await gm.keyboard.up('Control');
-  await expect(gm.getByTestId('map-zoom-value')).toHaveText('108%');
-  await gm.getByRole('button', { name: '1:1', exact: true }).click();
+  await expect(gm.getByTestId('map-zoom-value')).toHaveText('112%');
+  await gm.getByTestId('map-zoom-reset').click();
   for (let i = 0; i < 10; i++) await gm.getByTestId('map-zoom-in').click();
-  await expect(gm.getByTestId('map-zoom-value')).toHaveText('200%');
+  await expect(gm.getByTestId('map-zoom-value')).toHaveText('311%');
   await gm.getByTestId('map-tool-hand').click();
   await gm.getByTestId('map-viewport').evaluate(element => { element.scrollLeft = 180; element.scrollTop = 150; });
   const panStart = { x: viewportBox.x + viewportBox.width / 2, y: viewportBox.y + 200 };
