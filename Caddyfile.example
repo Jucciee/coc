@@ -1,0 +1,4 @@
+# Replace play.example.com with your own domain pointed to this PC.
+play.example.com {
+    reverse_proxy 127.0.0.1:3000
+}

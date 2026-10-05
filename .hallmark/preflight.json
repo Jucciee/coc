@@ -1,0 +1,10 @@
+{
+  "date": "2026-10-05",
+  "fontStack": "No app stylesheet or HTML font declaration present; root package defines React 19 and Vite workspaces.",
+  "palette": "No existing CSS palette or token file found.",
+  "motion": "No motion library dependency found.",
+  "spacing": "No existing CSS spacing scale found.",
+  "framework": "React 19 + Vite + TypeScript, as set by the implementation contract.",
+  "preserve": [],
+  "introduce": ["dark forest and ink with pale paper", "Georgia and Noto Serif KR display with Korean system body", "4px spacing scale", "reduced-motion support"]
+}

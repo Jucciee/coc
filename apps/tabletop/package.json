@@ -1,0 +1,1 @@
+{"name":"@coc/tabletop","version":"0.1.0","private":true,"type":"module","scripts":{"dev":"vite --host 0.0.0.0 --port 5173","build":"vite build"},"dependencies":{"@coc/shared":"*","@coc/ui":"*","@coc/coc-rules":"*","@coc/character-format":"*","@coc/map-format":"*","socket.io-client":"^4.8.1"}}

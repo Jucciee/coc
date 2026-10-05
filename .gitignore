@@ -1,0 +1,10 @@
+node_modules/
+.cache/
+**/dist/
+data/
+release/
+.env
+*.log
+test-results/
+playwright-report/
+tests/artifacts/

@@ -1,0 +1,16 @@
+{
+  "name": "coc-self-host", "version": "0.3.0", "private": true, "type": "module",
+  "engines": { "node": ">=24.0.0" },
+  "workspaces": ["apps/*", "packages/*"],
+  "scripts": {
+    "dev": "concurrently -k -n server,tabletop,builder \"npm run dev -w @coc/server\" \"npm run dev -w @coc/tabletop\" \"npm run dev -w @coc/character-builder\"",
+    "build": "npm run build -w @coc/tabletop && npm run build -w @coc/character-builder && npm run build -w @coc/server",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test --test-isolation=none packages/*/test/*.test.ts apps/server/test/*.test.ts tests/*.test.ts",
+    "test:browser": "node tests/browser-smoke.mts",
+    "start": "node apps/server/dist/index.js",
+    "package:windows": "node scripts/package-windows.mjs"
+  },
+  "dependencies": { "express": "^5.1.0", "socket.io": "^4.8.1", "socket.io-client": "^4.8.1", "react": "^19.1.1", "react-dom": "^19.1.1", "fflate": "^0.8.2", "lucide-react": "^0.468.0" },
+  "devDependencies": { "typescript": "^5.9.2", "tsx": "^4.20.5", "vite": "^7.1.7", "@vitejs/plugin-react": "^5.0.3", "@types/node": "^24.6.0", "@types/express": "^5.0.3", "@types/react": "^19.1.16", "@types/react-dom": "^19.1.9", "concurrently": "^9.2.1", "@playwright/test": "^1.55.1", "esbuild": "^0.25.10" }
+}
