@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { clampPoint, clampPoints, clampRect, moveRect, resizeRect, moveMapObject, resizeMapObject, rotatedResizeDelta, rotationDelta, snapDelta } from '../apps/tabletop/src/map-geometry.ts';
+import { clampPoint, clampPoints, clampRect, moveRect, resizeRect, moveMapObject, normalizeRotation, resizeMapObject, rotatedResizeDelta, rotationDelta, snapDelta } from '../apps/tabletop/src/map-geometry.ts';
 import type { MapObject } from '@coc/shared';
 
 test('map geometry preserves grid-relative drag deltas and clamps the world edge', () => {
@@ -28,11 +28,29 @@ test('rotation remains continuous through the atan2 boundary in either direction
   assert.equal(rotationDelta(-90, -89.5), .5);
 });
 
+test('rotation stays within one positive turn for either direction and legacy angles', () => {
+  assert.equal(normalizeRotation(359.5 + rotationDelta(179, -179)), 1.5);
+  assert.equal(normalizeRotation(.5 + rotationDelta(-179, 179)), 358.5);
+  assert.equal(normalizeRotation(36000.75), .75);
+  assert.equal(normalizeRotation(-36000.75), 359.25);
+  assert.equal(normalizeRotation(-360), 0);
+});
+
 test('clamped line moves preserve all point offsets rather than distorting the endpoints', () => {
   const line: MapObject = { id: 'line', type: 'line', layer: 'public', x: 70, y: 10, width: 30, height: 20, rotation: 0, color: '#ffffff', text: '', points: [{ x: 70, y: 10 }, { x: 100, y: 30 }] };
   const moved = moveMapObject(line, 25, 7.25, 100, 100);
   assert.equal(moved.x, 70);
   assert.deepEqual(moved.points, [{ x: 70, y: 17.25 }, { x: 100, y: 37.25 }]);
+});
+
+test('resizing a horizontal or vertical line preserves its zero-width axis and endpoints', () => {
+  const base = { id: 'line', type: 'line', layer: 'public', x: 15, y: 20, rotation: 0, color: '#ffffff', text: '' } as const;
+  const horizontal = resizeMapObject({ ...base, width: 20, height: 0, points: [{ x: 35, y: 20 }, { x: 15, y: 20 }] }, 15, 50, 100, 100);
+  assert.equal(horizontal.height, 0);
+  assert.deepEqual(horizontal.points, [{ x: 50, y: 20 }, { x: 15, y: 20 }]);
+  const vertical = resizeMapObject({ ...base, width: 0, height: 20, points: [{ x: 15, y: 20 }, { x: 15, y: 40 }] }, 50, 15, 100, 100);
+  assert.equal(vertical.width, 0);
+  assert.deepEqual(vertical.points, [{ x: 15, y: 20 }, { x: 15, y: 55 }]);
 });
 
 test('resizing new and legacy text scales its font with the box', () => {

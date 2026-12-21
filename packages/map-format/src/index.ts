@@ -1,12 +1,13 @@
 import { strFromU8, strToU8, Unzip, UnzipInflate, UnzipPassThrough, zipSync } from 'fflate';
 import type { MapBundle, MapManifest, MapObject, Scene, Token } from '@coc/shared';
-import { MAX_MAP_FONT_SIZE, MAX_MAP_STROKE_WIDTH } from '@coc/shared';
+import { MAX_MAP_FONT_SIZE, MAX_MAP_STROKE_WIDTH, MAX_MAP_ZOOM, MIN_MAP_ZOOM } from '@coc/shared';
 export { readImageDimensions } from './image-size.ts';
 
 const MAX_ARCHIVE = 25 * 1024 * 1024;
 const MAX_EXPANDED = 50 * 1024 * 1024;
 const MAX_ASSETS = 100;
 const MAX_IMAGE = 20 * 1024 * 1024;
+const MAX_MANIFEST = 20 * 1024 * 1024;
 export const MAX_MAP_IMPORT_ARCHIVE = 100 * 1024 * 1024;
 export const MAX_MAP_IMPORT_EXPANDED = 250 * 1024 * 1024;
 export const MAX_MAP_IMPORT_SCENES = 100;
@@ -45,6 +46,7 @@ export function validateScene(input: unknown): Scene {
   const width = boundedNumber(input.width, 1, 20000, '장면 너비');
   const height = boundedNumber(input.height, 1, 20000, '장면 높이');
   const version = boundedInteger(input.version, 0, 1_000_000, '장면 버전');
+  const defaultZoom = input.defaultZoom === undefined ? undefined : boundedNumber(input.defaultZoom, MIN_MAP_ZOOM, MAX_MAP_ZOOM, '기본 배율');
   const bg = input.backgroundAssetId;
   if (bg !== null && bg !== undefined && !validId(bg)) fail('배경 이미지 참조가 올바르지 않습니다.');
   const rawObjects = input.objects;
@@ -98,7 +100,8 @@ export function validateScene(input: unknown): Scene {
     ids.add(entity.id);
   }
   const gmNotes = input.gmNotes === undefined ? undefined : boundedString(input.gmNotes, 50000, 'GM 메모');
-  return { id, name, width, height, grid: safeGrid, backgroundAssetId: (bg ?? null) as string | null, objects, tokens, ...(gmNotes !== undefined ? { gmNotes } : {}), version };
+  return { id, name, width, height, grid: safeGrid, backgroundAssetId: (bg ?? null) as string | null, objects, tokens,
+    ...(gmNotes !== undefined ? { gmNotes } : {}), ...(defaultZoom !== undefined ? { defaultZoom } : {}), version };
 }
 
 function signature(bytes: Uint8Array, mime: string): boolean {
@@ -253,8 +256,11 @@ function prepareBundle(bundle: MapBundle): { manifest: MapManifest; files: Recor
 
 export function encodeMapBundle(bundle: MapBundle): Uint8Array {
   const { manifest, files } = prepareBundle(bundle);
-  const entries = Object.entries(files);
-  const result = zipSync({ 'manifest.json': strToU8(JSON.stringify(manifest)), ...Object.fromEntries(entries) }, { level: 6 });
+  const manifestBytes = strToU8(JSON.stringify(manifest));
+  if (manifestBytes.byteLength > MAX_MANIFEST) fail('manifest.json은 20MB 이하여야 합니다.');
+  const expanded = Object.values(files).reduce((total, file) => total + file.byteLength, manifestBytes.byteLength);
+  if (expanded > MAX_EXPANDED) fail(MAP_ZIP_LIMITS.expandedError);
+  const result = zipSync({ 'manifest.json': manifestBytes, ...files }, { level: 6 });
   if (result.byteLength > MAX_ARCHIVE) fail('생성된 맵 ZIP은 25MB 이하여야 합니다.');
   return result;
 }
@@ -266,7 +272,7 @@ export function decodeMapBundle(bytes: Uint8Array): MapBundle {
   const names = Object.keys(files);
   if (names.length > MAX_ASSETS + 1 || names.some(name => name !== 'manifest.json' && !safePath(name))) fail('맵 ZIP 경로 또는 파일 수가 올바르지 않습니다.');
   const rawManifest = files['manifest.json'];
-  if (!rawManifest || rawManifest.byteLength > 2 * 1024 * 1024) fail('manifest.json이 없거나 너무 큽니다.');
+  if (!rawManifest || rawManifest.byteLength > MAX_MANIFEST) fail('manifest.json이 없거나 20MB를 초과합니다.');
   let raw: unknown;
   try { raw = JSON.parse(strFromU8(rawManifest)); } catch { return fail('manifest.json 형식이 올바르지 않습니다.'); }
   if (!isRecord(raw) || raw.format !== 'coc-map' || raw.schemaVersion !== 1 || !isRecord(raw.assets)) fail('지원하지 않는 맵 파일 형식 또는 버전입니다.');
@@ -294,6 +300,26 @@ export function decodeMapBundle(bytes: Uint8Array): MapBundle {
   for (const bytesForAsset of Object.values(assets)) expanded += bytesForAsset.byteLength;
   if (expanded > MAX_EXPANDED) fail('압축 해제 후 맵 파일은 50MB 이하여야 합니다.');
   return { manifest: { format: 'coc-map', schemaVersion: 1, scene: { ...scene, tokens: scene.tokens.map(t => ({ ...t, characterId: null, ownerId: null })) }, assets: descriptors }, assets };
+}
+
+/** Collect maps already validated by encodeMapBundle or decodeMapBundle. */
+export function encodeMapCollection(maps: Record<string, Uint8Array>, readme?: string): Uint8Array {
+  const entries = Object.entries(maps);
+  if (!entries.length || entries.length > MAX_MAP_IMPORT_SCENES) fail('한 ZIP에 최대 100개의 맵을 담을 수 있습니다.');
+  const readmeBytes = readme === undefined ? undefined : strToU8(readme);
+  if (readmeBytes && readmeBytes.byteLength > 65536) fail('전체 맵 ZIP의 안내 파일이 너무 큽니다.');
+  let stored = readmeBytes?.byteLength ?? 0;
+  let expanded = 0;
+  for (const [name, map] of entries) {
+    if (!safeMapName(name)) fail('묶음에 포함할 맵 파일 이름이 올바르지 않습니다.');
+    stored += map.byteLength;
+    if (stored > MAX_MAP_IMPORT_ARCHIVE) fail(IMPORT_ZIP_LIMITS.archiveError);
+    for (const size of checkZipCentralDirectory(map).values()) expanded += size;
+    if (expanded > MAX_MAP_IMPORT_EXPANDED) fail('불러올 맵의 압축 해제 크기 합계는 250MB 이하여야 합니다.');
+  }
+  const result = zipSync(readmeBytes ? { ...maps, 'README.txt': readmeBytes } : maps, { level: 0 });
+  if (result.byteLength > MAX_MAP_IMPORT_ARCHIVE) fail(IMPORT_ZIP_LIMITS.archiveError);
+  return result;
 }
 
 /** Accept both a single map and the existing .maps.zip download, without recursive ZIPs. */

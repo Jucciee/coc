@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { strToU8, zipSync } from 'fflate';
 import type { MapBundle } from '@coc/shared';
 import { MAX_MAP_FONT_SIZE, MAX_MAP_STROKE_WIDTH } from '@coc/shared';
-import { decodeMapBundle, decodeMapImports, encodeMapBundle, readImageDimensions, validateScene } from '../src/index.ts';
+import { decodeMapBundle, decodeMapImports, encodeMapBundle, encodeMapCollection, readImageDimensions, validateScene } from '../src/index.ts';
 
 const png = Uint8Array.from([137,80,78,71,13,10,26,10,0,0,0,0]);
 function bundle(): MapBundle {
@@ -26,10 +26,31 @@ test('map ZIP file round trip preserves GM-only content while clearing old playe
   assert.deepEqual(decoded.assets.backdrop, png);
 });
 
+test('default map zoom survives ZIP round trips and is optional on older maps', () => {
+  const source = bundle();
+  assert.equal(decodeMapBundle(encodeMapBundle(source)).manifest.scene.defaultZoom, undefined);
+  for (const zoom of [.05, .75, 4]) {
+    source.manifest.scene.defaultZoom = zoom;
+    assert.equal(decodeMapBundle(encodeMapBundle(source)).manifest.scene.defaultZoom, zoom);
+  }
+  for (const zoom of [.049, 4.01, Infinity]) {
+    source.manifest.scene.defaultZoom = zoom;
+    assert.throws(() => encodeMapBundle(source), /기본 배율/);
+  }
+});
+
+test('a large editable map with Korean text can be exported and imported', () => {
+  const source = bundle();
+  const label = { ...source.manifest.scene.objects[0]!, type: 'text' as const, text: '안개'.repeat(4500) };
+  source.manifest.scene.objects = Array.from({ length: 100 }, (_, index) => ({ ...label, id: `label-${index}` }));
+  const result = decodeMapBundle(encodeMapBundle(source));
+  assert.deepEqual(result.manifest.scene.objects, source.manifest.scene.objects);
+});
+
 test('whole-map downloads and selections of individual maps import in order with images and private layers', () => {
   const first = bundle(), second = bundle(); second.manifest.scene.name = '다음 장면';
   const map1 = encodeMapBundle(first), map2 = encodeMapBundle(second);
-  const archive = zipSync({ '저택-1234.cocmap.zip': map1, '다음 장면-5678.cocmap.zip': map2, 'README.txt': strToU8('이전 전체 맵 다운로드') }, { level: 0 });
+  const archive = encodeMapCollection({ '저택-1234.cocmap.zip': map1, '다음 장면-5678.cocmap.zip': map2 }, '전체 맵 다운로드');
   const decoded = decodeMapImports([archive]);
   assert.deepEqual(decoded.map(map => map.manifest.scene.name), ['저택', '다음 장면']);
   assert.deepEqual(decoded[0].assets.backdrop, png);
@@ -49,8 +70,9 @@ test('batch imports reject unsafe collections, recursive archives, corrupt inner
   const collection = zipSync({ 'map.cocmap.zip': map });
   assert.throws(() => decodeMapImports([zipSync({ 'nested.cocmap.zip': collection })]), /경로|manifest/);
   assert.throws(() => decodeMapImports(Array.from({ length: 101 }, () => map)), /100/);
-  const excessive = zipSync(Object.fromEntries(Array.from({ length: 101 }, (_, i) => [`map-${i}.cocmap.zip`, map])));
-  assert.throws(() => decodeMapImports([excessive]), /100/);
+  const excessive = Object.fromEntries(Array.from({ length: 101 }, (_, i) => [`map-${i}.cocmap.zip`, map]));
+  assert.throws(() => encodeMapCollection(excessive), /100/);
+  assert.throws(() => decodeMapImports([zipSync(excessive)]), /100/);
   const forged = zipSync({ 'map.cocmap.zip': map }, { level: 0 });
   const view = new DataView(forged.buffer);
   const eocd = forged.length - 22, directory = view.getUint32(eocd + 16, true);

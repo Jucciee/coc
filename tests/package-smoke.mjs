@@ -51,9 +51,9 @@ try {
   const roomResponse = await fetch(base + '/api/rooms', { method: 'POST', headers, body: JSON.stringify({ name: 'Package smoke room', requestId: randomUUID() }) });
   assert.equal(roomResponse.status, 201);
   const room = await roomResponse.json();
-  const secondRoom = await fetch(base + '/api/rooms', { method: 'POST', headers, body: JSON.stringify({ name: 'Blocked second room', requestId: randomUUID() }) });
-  assert.equal(secondRoom.status, 409);
-  assert.equal((await secondRoom.json()).code, 'SINGLE_ROOM_LIMIT');
+  const secondRoom = await fetch(base + '/api/rooms', { method: 'POST', headers, body: JSON.stringify({ name: 'Second package smoke room', requestId: randomUUID() }) });
+  assert.equal(secondRoom.status, 201);
+  assert.notEqual((await secondRoom.json()).id, room.id);
   const invite = await (await fetch(base + `/api/rooms/${room.id}/invite`, { method: 'POST', headers, body: '{}' })).json();
   assert.ok(invite.url.startsWith('https://game.example.test/?invite='));
   const audio = Buffer.alloc(60);
@@ -73,7 +73,7 @@ try {
   assert.equal(newScene.status, 201); const scene = await newScene.json();
   const removed = await fetch(base + `/api/rooms/${room.id}/scenes/${scene.id}/delete`, { method: 'POST', headers, body: JSON.stringify({ version: scene.version, requestId: randomUUID() }) });
   assert.equal(removed.status, 200); assert.equal((await removed.json()).ok, true);
-  console.log('Portable package PASS: v0.4.2, included Node runtime, SQLite, both static apps, GM setup, single-room limit, invite, authenticated BGM range, profile changes and scene deletion.');
+  console.log('Portable package PASS: v0.4.2, included Node runtime, SQLite, both static apps, GM setup, multiple rooms, invite, authenticated BGM range, profile changes and scene deletion.');
 } finally {
   if (child.exitCode === null) child.kill();
   await exited;

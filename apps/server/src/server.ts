@@ -8,17 +8,18 @@ import { mkdirSync, writeFileSync, unlinkSync } from 'node:fs';
 import { resolve, join, extname, basename } from 'node:path';
 import { existsSync } from 'node:fs';
 import { readFileSync } from 'node:fs';
-import type { Attributes, BgmSource, Character, CharacterData, CharacterFile, MapBundle, Message, Participant, RoomBgm, RoomSnapshot, RoomSummary, Scene, ServerInfo, SessionResponse, Token } from '@coc/shared';
+import type { Attributes, BgmSource, Character, CharacterData, CharacterFile, MapBundle, Message, Participant, RoomBgm, RoomSnapshot, RoomSummary, Scene, ServerInfo, SessionResponse, Token, TunnelSettings } from '@coc/shared';
 import { parseCharacterFile, exportCharacterFile, validateCharacterData } from '@coc/character-format';
 import { rollPercentile, rollDice } from '@coc/coc-rules';
 import { decodeMapBundle, decodeMapImports, encodeMapBundle, MAX_MAP_IMPORT_ARCHIVE, readImageDimensions, validateScene } from '../../../packages/map-format/src/index.ts';
 import { createServer as createHttpsServer } from 'node:https';
+import type { QuickTunnel } from './quick-tunnel.js';
 
 type Actor = { id: string; role: 'gm' | 'player'; nickname: string; roomId: string | null; tokenHash: string };
 type RoutedRequest = Omit<Request, 'params' | 'body'> & { params: Record<string, string>; body: any; actor?: Actor };
 type SnapshotPatch = Partial<RoomSnapshot> & Pick<RoomSnapshot, 'id' | 'revision' | 'savedAt' | 'activeSceneId'>;
 type DbRow = Record<string, unknown>;
-type ServerOptions = { dataDir: string; host?: string; port?: number; publicUrl?: string };
+type ServerOptions = { dataDir: string; host?: string; port?: number; publicUrl?: string; tunnel?: QuickTunnel; startTunnel?: boolean };
 const ID = () => randomBytes(16).toString('hex');
 const secret = (n = 32) => randomBytes(n).toString('base64url');
 const hash = (s: string) => createHash('sha256').update(s).digest('hex');
@@ -32,7 +33,7 @@ export function createServer(options: ServerOptions) {
   const assetsDir = join(dataDir, 'assets');
   const host = options.host ?? process.env.COC_HOST ?? '127.0.0.1';
   const port = options.port ?? Number(process.env.COC_PORT ?? 3000);
-  const publicUrl = (options.publicUrl ?? process.env.COC_PUBLIC_URL ?? '').replace(/\/$/, '');
+  const configuredPublicUrl = (options.publicUrl ?? process.env.COC_PUBLIC_URL ?? '').replace(/\/$/, '');
   mkdirSync(dataDir, { recursive: true });
   mkdirSync(assetsDir, { recursive: true });
   const db = new DatabaseSync(join(dataDir, 'coc.sqlite'));
@@ -51,7 +52,7 @@ export function createServer(options: ServerOptions) {
     CREATE INDEX IF NOT EXISTS messages_room_date ON messages(roomId,createdAt DESC);`);
   const app = express();
   app.disable('x-powered-by');
-  const proxySetting = process.env.COC_TRUST_PROXY?.trim();
+  const proxySetting = options.startTunnel ? undefined : process.env.COC_TRUST_PROXY?.trim();
   if (!proxySetting) app.set('trust proxy', false);
   else if (proxySetting === 'loopback') app.set('trust proxy', 'loopback');
   else {
@@ -67,12 +68,20 @@ export function createServer(options: ServerOptions) {
   if (existsSync(builderDist)) app.use('/builder', express.static(builderDist, { index: 'index.html', fallthrough: true }));
   if (existsSync(tabletopDist)) app.get(/^\/$/, (_req,res)=>res.sendFile(join(tabletopDist,'index.html')));
   if (existsSync(builderDist)) app.get(/^\/builder(?:\/.*)?$/, (_req,res)=>res.sendFile(join(builderDist,'index.html')));
-  app.use((req, res, next) => { res.setHeader('X-Content-Type-Options', 'nosniff'); res.setHeader('Referrer-Policy', 'same-origin'); next(); });
-  const tlsKey = process.env.COC_TLS_KEY, tlsCert = process.env.COC_TLS_CERT;
+  app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'same-origin');
+    if (req.path.startsWith('/api/')) res.setHeader('Cache-Control', 'no-store');
+    next();
+  });
+  const tlsKey = options.startTunnel ? undefined : process.env.COC_TLS_KEY;
+  const tlsCert = options.startTunnel ? undefined : process.env.COC_TLS_CERT;
   if (!!tlsKey !== !!tlsCert) throw new Error('COC_TLS_KEY와 COC_TLS_CERT를 함께 설정해야 합니다.');
   const httpServer = tlsKey && tlsCert
     ? createHttpsServer({ key: readFileSync(resolve(tlsKey)), cert: readFileSync(resolve(tlsCert)) }, app)
     : createHttpServer(app);
+  const quickTunnel = tlsKey ? undefined : options.tunnel;
+  let tunnelEnabled = false;
   const io = new SocketServer(httpServer, { maxHttpBufferSize: 1024 * 1024, cors: { origin: false } });
   const socketActors = new Map<string, Actor>();
   const online = new Map<string, number>();
@@ -131,7 +140,8 @@ export function createServer(options: ServerOptions) {
   const roomSummary = (r: DbRow): RoomSummary => ({ id: String(r.id), name: String(r.name), updatedAt: String(r.updatedAt) });
   const isGm = (a: Actor) => a.role === 'gm';
   const participantRows = (roomId: string): Participant[] => {
-    const out: Participant[] = [{ id: 'gm', nickname: String((db.prepare("SELECT value FROM settings WHERE key='gmNickname'").get() as DbRow | undefined)?.value ?? 'GM'), role: 'gm', online: online.has('gm') }];
+    const gmOnline = [...io.sockets.sockets.values()].some(socket => socket.data.subscribedRoom === roomId && socketActors.get(socket.id)?.role === 'gm');
+    const out: Participant[] = [{ id: 'gm', nickname: String((db.prepare("SELECT value FROM settings WHERE key='gmNickname'").get() as DbRow | undefined)?.value ?? 'GM'), role: 'gm', online: gmOnline }];
     const rows = db.prepare('SELECT id,nickname,kicked FROM participants WHERE roomId=? ORDER BY createdAt').all(roomId) as DbRow[];
     return out.concat(rows.filter(r => !Number(r.kicked)).map(r => ({ id: String(r.id), nickname: String(r.nickname), role: 'player' as const, online: online.has(String(r.id)) })));
   };
@@ -144,10 +154,21 @@ export function createServer(options: ServerOptions) {
     const owners = new Map(chars.map(character => [String(character.id), character.ownerId ? String(character.ownerId) : null]));
     const allScenes = sceneRows.map(r => { const scene = json<Scene>(r.data); return { ...scene, tokens: scene.tokens.map(token => token.characterId ? { ...token, ownerId: owners.get(token.characterId) ?? null } : token) }; });
     const scenes = gmView ? allScenes : allScenes.filter(s => s.id === roomRow.activeSceneId).map(s => ({ ...s, gmNotes: undefined, objects: s.objects.filter(o => o.layer === 'public'), tokens: s.tokens.filter(t => t.layer === 'public') }));
-    const messageRows = db.prepare('SELECT * FROM messages WHERE roomId=? ORDER BY createdAt DESC LIMIT 200').all(roomId) as DbRow[];
-    const messages = messageRows.reverse().filter(m => { const recipient=m.recipientId == null ? null : String(m.recipientId); return !recipient || gmView || m.senderId === actor.id || recipient === actor.id; }).map(m => ({ id: String(m.id), senderId: String(m.senderId), sender: String(m.sender), characterId: m.characterId ? String(m.characterId) : null, text: String(m.text), kind: String(m.kind) as Message['kind'], recipientId: m.recipientId ? String(m.recipientId) : null, createdAt: String(m.createdAt), ...(m.roll ? { roll: json(m.roll) } : {}), ...(m.label ? { label: String(m.label) } : {}) })) as Message[];
+    const messageRows = (gmView
+      ? db.prepare('SELECT * FROM messages WHERE roomId=? ORDER BY createdAt DESC, rowid DESC LIMIT 200').all(roomId)
+      : db.prepare("SELECT * FROM messages WHERE roomId=? AND (COALESCE(recipientId, '')='' OR recipientId=? OR senderId=?) ORDER BY createdAt DESC, rowid DESC LIMIT 200").all(roomId, actor.id, actor.id)) as DbRow[];
+    const messages = messageRows.reverse().map(m => ({ id: String(m.id), senderId: String(m.senderId), sender: String(m.sender), characterId: m.characterId ? String(m.characterId) : null, text: String(m.text), kind: String(m.kind) as Message['kind'], recipientId: m.recipientId ? String(m.recipientId) : null, createdAt: String(m.createdAt), ...(m.roll ? { roll: json(m.roll) } : {}), ...(m.label ? { label: String(m.label) } : {}) })) as Message[];
     const bgmRow=db.prepare('SELECT * FROM room_bgm WHERE roomId=?').get(roomId) as DbRow|undefined;
-    const bgm:RoomBgm=bgmRow?{source:bgmRow.source?json<BgmSource>(bgmRow.source):null,playing:!!bgmRow.playing,loop:!!bgmRow.loop,volume:Number(bgmRow.volume),position:Math.min(86400,Number(bgmRow.position)+(bgmRow.playing&&bgmRow.startedAt!=null?Math.max(0,Date.now()-Number(bgmRow.startedAt))/1000:0)),startedAt:bgmRow.startedAt==null?null:Number(bgmRow.startedAt),version:Number(bgmRow.version)}:{source:null,playing:false,loop:true,volume:0.5,position:0,startedAt:null,version:0};
+    // The playback position and start time form one anchor for all clients.
+    const bgm: RoomBgm = bgmRow ? {
+      source: bgmRow.source ? json<BgmSource>(bgmRow.source) : null,
+      playing: !!bgmRow.playing,
+      loop: !!bgmRow.loop,
+      volume: Number(bgmRow.volume),
+      position: Number(bgmRow.position),
+      startedAt: bgmRow.startedAt == null ? null : Number(bgmRow.startedAt),
+      version: Number(bgmRow.version)
+    } : { source: null, playing: false, loop: true, volume: 0.5, position: 0, startedAt: null, version: 0 };
     return { id: roomId, name: String(roomRow.name), revision: Number(roomRow.revision), activeSceneId: roomRow.activeSceneId ? String(roomRow.activeSceneId) : null, participants: participantRows(roomId), characters, scenes, messages, savedAt: String(roomRow.updatedAt), bgm };
   };
   const snapshotPatch = (previous: RoomSnapshot, current: RoomSnapshot): SnapshotPatch => {
@@ -223,8 +244,63 @@ export function createServer(options: ServerOptions) {
   const decodeData = (s: string) => { const m = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=]+)$/.exec(s); if (!m) fail(400, 'PNG, JPEG, WebP 이미지만 사용할 수 있습니다.', 'VALIDATION'); const match=m!; const b = Buffer.from(match[2], 'base64'); if (b.length > 10 * 1024 * 1024 || assetMime(b) !== match[1]) fail(400, '이미지 데이터가 올바르지 않습니다.', 'VALIDATION'); return { b, mime: match[1] }; };
 
   app.get('/api/health', (_req, res) => res.json({ ok: true }));
-  app.get('/api/info', (_req, res) => { const initialized = !!db.prepare("SELECT 1 FROM settings WHERE key='gmPassword'").get(); const isAdmin = /^Bearer\s+(.+)$/i.exec(_req.headers.authorization ?? '')?.[1]; const session = isAdmin ? db.prepare('SELECT role FROM sessions WHERE tokenHash=? AND expiresAt>?').get(hash(isAdmin), Date.now()) as DbRow | undefined : undefined; const address = httpServer.address(); const actualPort = typeof address === 'object' && address ? address.port : port; const info: ServerInfo = { initialized, host, port: actualPort, publicUrl, version: '0.4.2', ...(session?.role === 'gm' ? { dataDir } : {}) }; res.json(info); });
-  app.post('/api/setup', route((req, res) => { if (db.prepare("SELECT 1 FROM settings WHERE key='gmPassword'").get()) return error(res, 409, '이미 초기 설정이 완료되었습니다.', 'CONFLICT'); const body = req.body ?? {}; if (typeof body.password !== 'string' || body.password.length < 12 || body.password.length > 200) return error(res, 400, '비밀번호는 12자 이상이어야 합니다.', 'VALIDATION'); const nickname = clamp(body.nickname || 'GM', 80); const salt = secret(16); db.exec('BEGIN IMMEDIATE'); try { db.prepare('INSERT INTO settings(key,value) VALUES(?,?)').run('gmSalt', salt); db.prepare('INSERT INTO settings(key,value) VALUES(?,?)').run('gmPassword', scryptSync(body.password, salt, 64).toString('hex')); db.prepare('INSERT INTO settings(key,value) VALUES(?,?)').run('gmNickname', nickname); db.exec('COMMIT'); } catch (e) { db.exec('ROLLBACK'); throw e; } res.status(201).json(issueSession({ id: 'gm', nickname, role: 'gm', online: true })); }));
+  const isInitialized = () => !!db.prepare("SELECT 1 FROM settings WHERE key='gmPassword'").get();
+  function syncTunnel() {
+    if (!quickTunnel) return;
+    if (!proxySetting) app.set('trust proxy', tunnelEnabled ? 'loopback' : false);
+    if (!tunnelEnabled) {
+      if (quickTunnel.status().state !== 'off') quickTunnel.stop();
+      return;
+    }
+    const address = httpServer.address();
+    if (!address || typeof address === 'string' || !isInitialized()) return;
+    const localHost = address.address === '0.0.0.0' ? '127.0.0.1' : address.address === '::' ? '::1' : address.address;
+    const origin = `http://${localHost.includes(':') ? `[${localHost}]` : localHost}:${address.port}`;
+    void quickTunnel.start(origin);
+  }
+  httpServer.on('listening', () => {
+    if (!quickTunnel) return;
+    if (options.startTunnel) {
+      db.prepare("INSERT INTO settings(key,value) VALUES('quickTunnelEnabled','1') ON CONFLICT(key) DO NOTHING").run();
+    }
+    tunnelEnabled = !!db.prepare("SELECT 1 FROM settings WHERE key='quickTunnelEnabled' AND value='1'").get();
+    syncTunnel();
+  });
+
+  function tunnelSettings(): TunnelSettings | undefined {
+    if (!quickTunnel) return;
+    const status = quickTunnel.status();
+    if (!tunnelEnabled) return { enabled: false, state: 'off' };
+    if (status.state === 'off') return { enabled: true, state: 'waiting' };
+    return { ...status, enabled: true };
+  }
+  function serverInfo(admin: boolean): ServerInfo {
+    const address = httpServer.address();
+    const actualPort = typeof address === 'object' && address ? address.port : port;
+    const tunnel = tunnelSettings();
+    const publicUrl = tunnel?.enabled ? (tunnel.state === 'ready' ? tunnel.url : '') : configuredPublicUrl;
+    return {
+      initialized: isInitialized(), host, port: actualPort, publicUrl, version: '0.4.2',
+      ...(admin ? { dataDir, ...(tunnel ? { tunnel } : {}) } : {})
+    };
+  }
+  app.get('/api/info', (req, res) => {
+    const bearer = /^Bearer\s+(.+)$/i.exec(req.headers.authorization ?? '')?.[1];
+    const session = bearer ? db.prepare('SELECT role FROM sessions WHERE tokenHash=? AND expiresAt>?').get(hash(bearer), Date.now()) : undefined;
+    res.json(serverInfo(session?.role === 'gm'));
+  });
+  app.post('/api/setup', route((req, res) => { if (isInitialized()) return error(res, 409, '이미 초기 설정이 완료되었습니다.', 'CONFLICT'); const body = req.body ?? {}; if (typeof body.password !== 'string' || body.password.length < 12 || body.password.length > 200) return error(res, 400, '비밀번호는 12자 이상이어야 합니다.', 'VALIDATION'); const nickname = clamp(body.nickname || 'GM', 80); const salt = secret(16); db.exec('BEGIN IMMEDIATE'); try { db.prepare('INSERT INTO settings(key,value) VALUES(?,?)').run('gmSalt', salt); db.prepare('INSERT INTO settings(key,value) VALUES(?,?)').run('gmPassword', scryptSync(body.password, salt, 64).toString('hex')); db.prepare('INSERT INTO settings(key,value) VALUES(?,?)').run('gmNickname', nickname); db.exec('COMMIT'); } catch (e) { db.exec('ROLLBACK'); throw e; } res.status(201).json(issueSession({ id: 'gm', nickname, role: 'gm', online: true })); syncTunnel(); }));
+  app.patch('/api/tunnel', auth, route((req, res) => {
+    gm(req.actor);
+    if (!quickTunnel) return error(res, 409, '이 실행 모드에서는 Cloudflare 터널을 설정할 수 없습니다.', 'TUNNEL_UNAVAILABLE');
+    const enabled = req.body?.enabled;
+    if (typeof enabled !== 'boolean') return error(res, 400, '터널 사용 여부를 선택하세요.', 'VALIDATION');
+    db.prepare("INSERT INTO settings(key,value) VALUES('quickTunnelEnabled',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value")
+      .run(enabled ? '1' : '0');
+    tunnelEnabled = enabled;
+    syncTunnel();
+    res.json(serverInfo(true));
+  }));
   app.post('/api/login', route((req, res) => { const salt = db.prepare("SELECT value FROM settings WHERE key='gmSalt'").get() as DbRow | undefined, stored = db.prepare("SELECT value FROM settings WHERE key='gmPassword'").get() as DbRow | undefined; if (!salt || !stored || typeof req.body?.password !== 'string') return error(res, 400, '서버 초기 설정이 필요합니다.', 'UNINITIALIZED'); if(req.body.password.length>200)return error(res,400,'비밀번호 길이가 올바르지 않습니다.','VALIDATION'); const check = scryptSync(req.body.password, String(salt.value), 64).toString('hex'); if (!eq(check, String(stored.value))) return error(res, 401, '비밀번호가 올바르지 않습니다.', 'UNAUTHORIZED'); const nickname = String((db.prepare("SELECT value FROM settings WHERE key='gmNickname'").get() as DbRow).value); res.json(issueSession({ id: 'gm', nickname, role: 'gm', online: true })); }));
   app.post('/api/logout', auth, route((req, res) => { const actor=req.actor!; db.prepare('DELETE FROM sessions WHERE tokenHash=?').run(actor.tokenHash); io.sockets.sockets.forEach(s => { if (socketActors.get(s.id)?.tokenHash === actor.tokenHash) { s.emit('session:revoked'); s.disconnect(true); } }); res.json({ ok: true }); }));
   app.post('/api/profile', auth, route((req,res)=>{
@@ -259,9 +335,57 @@ export function createServer(options: ServerOptions) {
     res.json(result);
   }));
   app.get('/api/rooms', auth, route((req, res) => { gm(req.actor); res.json((db.prepare('SELECT * FROM rooms ORDER BY updatedAt DESC').all() as DbRow[]).map(roomSummary)); }));
-  app.post('/api/rooms', auth, route((req, res) => { gm(req.actor); const actor=req.actor!,name = clamp(req.body?.name, 100).trim(),rid=String(req.body?.requestId??''); if (!name) return error(res, 400, '방 이름을 입력하세요.', 'VALIDATION'); if(!rid||rid.length>128)return error(res,400,'requestId가 필요합니다.','VALIDATION');const prior=db.prepare('SELECT response FROM idempotency WHERE actorId=? AND requestId=? AND route=?').get(scopedActor(actor,'global'),rid,'rooms:create') as DbRow|undefined;if(prior)return res.status(201).json(json(prior.response));db.exec('BEGIN IMMEDIATE');try{const replay=db.prepare('SELECT response FROM idempotency WHERE actorId=? AND requestId=? AND route=?').get(scopedActor(actor,'global'),rid,'rooms:create') as DbRow|undefined;if(replay){db.exec('COMMIT');return res.status(201).json(json(replay.response));}if(Number((db.prepare('SELECT COUNT(*) AS count FROM rooms').get() as DbRow).count)>0){db.exec('ROLLBACK');return error(res,409,'이 서버에는 방을 하나만 만들 수 있습니다. 기존 방을 사용해 주세요.','SINGLE_ROOM_LIMIT');}const id=ID(),invite=secret(18),at=now();db.prepare('INSERT INTO rooms(id,name,createdAt,updatedAt,inviteHash,invite) VALUES(?,?,?,?,?,?)').run(id,name,at,at,hash(invite),invite);const result={id,name,updatedAt:at};db.prepare('INSERT INTO idempotency(actorId,requestId,route,response,createdAt) VALUES(?,?,?,?,?)').run(scopedActor(actor,'global'),rid,'rooms:create',JSON.stringify(result),at);db.exec('COMMIT');return res.status(201).json(result);}catch(e){try{db.exec('ROLLBACK');}catch{}throw e;} }));
+  app.post('/api/rooms', auth, route((req, res) => {
+    const actor = req.actor!;
+    gm(actor);
+    const name = clamp(req.body?.name, 100).trim();
+    const requestId = String(req.body?.requestId ?? '');
+    if (!name) return error(res, 400, '방 이름을 입력하세요.', 'VALIDATION');
+    if (!requestId || requestId.length > 128) return error(res, 400, 'requestId가 필요합니다.', 'VALIDATION');
+    const routeKey = 'rooms:create';
+    let room: RoomSummary;
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const replay = getReplay<RoomSummary>(actor, 'global', requestId, routeKey);
+      if (replay) {
+        room = replay;
+      } else {
+        const invite = secret(18);
+        room = { id: ID(), name, updatedAt: now() };
+        db.prepare('INSERT INTO rooms(id,name,createdAt,updatedAt,inviteHash,invite) VALUES(?,?,?,?,?,?)')
+          .run(room.id, name, room.updatedAt, room.updatedAt, hash(invite), invite);
+        db.prepare('INSERT INTO idempotency(actorId,requestId,route,response,createdAt) VALUES(?,?,?,?,?)')
+          .run(scopedActor(actor, 'global'), requestId, routeKey, JSON.stringify(room), room.updatedAt);
+      }
+      db.exec('COMMIT');
+    } catch (e) {
+      db.exec('ROLLBACK');
+      throw e;
+    }
+    res.status(201).json(room);
+  }));
   app.post('/api/join', route((req, res) => { let { invite, code, nickname, recoveryCode } = req.body ?? {}; if(typeof invite!=='string'&&typeof code==='string')invite=code;if(typeof invite==='string'){const input=invite.trim();try{const url=new URL(input);invite=url.searchParams.get('invite')??url.searchParams.get('code')??input;}catch{invite=input;}}if (typeof invite !== 'string' || !invite || typeof nickname !== 'string' || !nickname.trim()) return error(res, 400, '초대 코드와 닉네임을 입력하세요.', 'VALIDATION'); const room = db.prepare('SELECT * FROM rooms WHERE inviteHash=?').get(hash(invite)) as DbRow | undefined; if (!room) return error(res, 401, '초대 링크가 만료되었거나 올바르지 않습니다.', 'INVITE_INVALID'); const roomRow=room!; const rid=String(roomRow.id); let p: Participant, recovery: string | undefined; if (recoveryCode) { const candidates = db.prepare('SELECT * FROM participants WHERE roomId=? AND kicked=0').all(rid) as DbRow[]; const found = candidates.find(r => eq(String(r.recoveryHash), hash(recoveryCode))); if (!found) return error(res, 401, '복구 코드가 올바르지 않습니다.', 'RECOVERY_INVALID'); p = { id: String(found.id), nickname: String(found.nickname), role: 'player', online: true }; } else { recovery = secret(12); const id = ID(); db.prepare('INSERT INTO participants(id,roomId,nickname,recoveryHash,createdAt) VALUES(?,?,?,?,?)').run(id, rid, clamp(nickname.trim(), 80), hash(recovery), now()); p = { id, nickname: clamp(nickname.trim(), 80), role: 'player', online: true }; } res.status(201).json(issueSession(p, rid, recovery)); emitRoom(rid); }));
-  app.post('/api/rooms/:roomId/invite', auth, route((req, res) => { gm(req.actor); roomAccess(req.actor, req.params.roomId); let row = db.prepare('SELECT invite FROM rooms WHERE id=?').get(req.params.roomId) as DbRow; let invite = String(row.invite); if (req.body?.rotate) { invite = secret(18); db.prepare('UPDATE rooms SET invite=?,inviteHash=?,updatedAt=?,revision=revision+1 WHERE id=?').run(invite, hash(invite), now(), req.params.roomId); emitRoom(req.params.roomId); } res.json({ invite, url: `${publicUrl || `${req.protocol}://${req.get('host')}`}/?invite=${encodeURIComponent(invite)}` }); }));
+  app.post('/api/rooms/:roomId/invite', auth, route((req, res) => {
+    gm(req.actor);
+    const roomId = req.params.roomId;
+    roomAccess(req.actor, roomId);
+    const tunnel = tunnelSettings();
+    if (tunnel?.enabled && tunnel.state !== 'ready') {
+      return error(res, 503, tunnel.state === 'offline'
+        ? '공개 터널이 연결되지 않았습니다. 서버 실행 창을 확인하세요.'
+        : '공개 터널 연결을 확인하고 있습니다. 잠시 뒤 초대 링크를 복사하세요.', 'TUNNEL_NOT_READY');
+    }
+    const base = tunnel?.state === 'ready' ? tunnel.url : configuredPublicUrl || `${req.protocol}://${req.get('host')}`;
+    const row = db.prepare('SELECT invite FROM rooms WHERE id=?').get(roomId)!;
+    let invite = String(row.invite);
+    if (req.body?.rotate) {
+      invite = secret(18);
+      db.prepare('UPDATE rooms SET invite=?,inviteHash=?,updatedAt=?,revision=revision+1 WHERE id=?')
+        .run(invite, hash(invite), now(), roomId);
+      emitRoom(roomId);
+    }
+    res.json({ invite, url: `${base}/?invite=${encodeURIComponent(invite)}` });
+  }));
   app.post('/api/rooms/:roomId/kick', auth, route((req, res) => { gm(req.actor); const rid=req.params.roomId; roomAccess(req.actor,rid); const target=String(req.body?.participantId ?? ''); const result=persistMutation(req.actor!,rid,req.body?.requestId,`kick:${target}`,()=>{ if (!db.prepare('UPDATE participants SET kicked=1 WHERE id=? AND roomId=?').run(target,rid).changes) fail(404,'참가자를 찾을 수 없습니다.'); db.prepare('DELETE FROM sessions WHERE participantId=?').run(target); return {ok:true}; }); for (const s of io.sockets.sockets.values()) if (socketActors.get(s.id)?.id===target) { s.emit('session:revoked'); s.disconnect(true); } emitRoom(rid); res.json(result); }));
   app.get('/api/rooms/:roomId/state', auth, route((req,res)=>{roomAccess(req.actor,req.params.roomId);res.json(snapshot(req.params.roomId,req.actor!));}));
   app.post('/api/rooms/:roomId/characters', auth, route((req,res)=>{const a=req.actor!,rid=req.params.roomId;roomAccess(a,rid);let f:CharacterFile;try{f=parseCharacterFile(req.body?.file);}catch(e){return error(res,400,(e as Error).message,'VALIDATION');} const result=persistMutation(a,rid,req.body?.requestId,'characters:create',()=>{let ownerId=a.role==='gm'?(req.body?.ownerId??null):a.id;if(ownerId&&!db.prepare('SELECT 1 FROM participants WHERE id=? AND roomId=? AND kicked=0').get(ownerId,rid))fail(400,'참가자를 찾을 수 없습니다.');if(a.role!=='gm'&&req.body?.isNpc)fail(403,'플레이어는 NPC를 만들 수 없습니다.');const id=ID(), approved=a.role==='gm';const data=validatedCharacterData(f.character);db.prepare('INSERT INTO characters(id,roomId,ownerId,isNpc,approved,version,data,updatedAt) VALUES(?,?,?,?,?,1,?,?)').run(id,rid,ownerId,!!req.body?.isNpc?1:0,approved?1:0,JSON.stringify(data),now());return {id,ownerId,isNpc:!!req.body?.isNpc,approved,version:1,data,...(a.role==='gm'?{gmNotes:''}:{})} as Character;});res.json(result);emitRoom(rid);}));
@@ -389,21 +513,32 @@ export function createServer(options: ServerOptions) {
   app.post('/api/rooms/:roomId/assets',auth,route((req,res)=>{const a=req.actor!,rid=req.params.roomId;gm(a);roomAccess(a,rid);const {b,mime}=decodeData(String(req.body?.dataUrl??''));const visibility=req.body?.visibility==='gm'?'gm':'public';const result=persistMutation(a,rid,req.body?.requestId,'assets:create',()=>{const id=ID(),fileName=`${id}${mime==='image/png'?'.png':mime==='image/jpeg'?'.jpg':'.webp'}`;writeFileSync(join(assetsDir,fileName),b,{flag:'wx'});db.prepare('INSERT INTO assets(id,roomId,mime,path,visibility,createdAt) VALUES(?,?,?,?,?,?)').run(id,rid,mime,fileName,visibility,now());return{id,url:`/api/rooms/${rid}/assets/${id}`};});res.status(201).json(result);emitRoom(rid);}));
   app.get('/api/rooms/:roomId/assets/:id',auth,route(async(req,res)=>{const a=req.actor!,rid=req.params.roomId;roomAccess(a,rid);const row=db.prepare('SELECT * FROM assets WHERE id=? AND roomId=?').get(req.params.id,rid) as DbRow|undefined;if(!row)return error(res,404,'이미지를 찾을 수 없습니다.');if(a.role!=='gm'){const room=db.prepare('SELECT activeSceneId FROM rooms WHERE id=?').get(rid) as DbRow;const scene=room.activeSceneId?db.prepare('SELECT data FROM scenes WHERE id=? AND roomId=?').get(String(room.activeSceneId),rid) as DbRow|undefined:undefined;const s=scene?json<Scene>(scene.data):undefined;const refs=s?[s.backgroundAssetId,...s.objects.filter(o=>o.layer==='public').map(o=>o.assetId),...s.tokens.filter(t=>t.layer==='public').map(t=>t.assetId)].filter(Boolean):[];if(!refs.includes(req.params.id))return error(res,404,'이미지를 찾을 수 없습니다.');}try{const b=await readFile(join(assetsDir,basename(String(row.path))));res.type(String(row.mime)).send(b);}catch{return error(res,404,'이미지를 찾을 수 없습니다.');}}));
   app.get('/api/rooms/:roomId/scenes/:id/export',auth,route(async(req,res)=>{const a=req.actor!,rid=req.params.roomId;gm(a);roomAccess(a,rid);const row=db.prepare('SELECT data FROM scenes WHERE id=? AND roomId=?').get(req.params.id,rid) as DbRow|undefined;if(!row)return error(res,404,'장면을 찾을 수 없습니다.');const scene=json<Scene>(row.data);const portableScene={...scene,tokens:scene.tokens.map(t=>({...t,characterId:null,ownerId:null}))};const ids=[scene.backgroundAssetId,...scene.objects.map(o=>o.assetId),...scene.tokens.map(t=>t.assetId)].filter(Boolean) as string[];const assets:Record<string,Uint8Array>={},manifest:Record<string,{path:string;mime:string}>={};for(const id of ids){const ar=db.prepare('SELECT * FROM assets WHERE id=? AND roomId=?').get(id,rid) as DbRow|undefined;if(!ar)fail(400,'맵 이미지가 누락되었습니다.');const assetRow=ar!;const bytes=await readFile(join(assetsDir,basename(String(assetRow.path))));assets[id]=new Uint8Array(bytes);manifest[id]={path:`assets/${id}${extname(String(assetRow.path))}`,mime:String(assetRow.mime)};}const zip=encodeMapBundle({manifest:{format:'coc-map',schemaVersion:1,scene:portableScene,assets:manifest},assets});res.setHeader('Content-Type','application/zip');res.setHeader('Content-Disposition',`attachment; filename="scene-${req.params.id}.cocmap.zip"`);res.send(Buffer.from(zip));}));
-  const importMaps = (batch: boolean) => route((req, res) => {
+  const importMaps = (mode: 'single' | 'batch' | 'replace') => route((req, res) => {
     const actor = req.actor!, roomId = req.params.roomId;
     gm(actor); roomAccess(actor, roomId);
-    const routeKey = batch ? 'maps:import-batch' : 'maps:import';
+    const destination = mode === 'replace' ? req.params.id : undefined;
+    const status = destination ? 200 : 201;
+    const routeKey = destination ? `maps:replace:${destination}` : mode === 'batch' ? 'maps:import-batch' : 'maps:import';
     const replay = getReplay<Scene | { scenes: Scene[] }>(actor, roomId, req.headers['x-request-id'], routeKey);
-    if (replay) return res.status(201).json(replay);
+    if (replay) return res.status(status).json(replay);
     let bundles: MapBundle[];
     try {
       const bytes = new Uint8Array(Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0));
-      bundles = batch ? decodeMapImports([bytes]) : [decodeMapBundle(bytes)];
+      bundles = mode === 'batch' ? decodeMapImports([bytes]) : [decodeMapBundle(bytes)];
     } catch (e) { return error(res, 400, (e as Error).message, 'VALIDATION'); }
     const createdPaths: string[] = [];
     let result: Scene | { scenes: Scene[] };
     try {
       result = persistMutation(actor, roomId, req.headers['x-request-id'], routeKey, () => {
+        let version = 1;
+        if (destination) {
+          const target = db.prepare('SELECT version FROM scenes WHERE id=? AND roomId=?').get(destination, roomId);
+          if (!target) return fail(404, '교체할 장면을 찾을 수 없습니다.');
+          if (Number(req.headers['x-scene-version']) !== Number(target.version)) {
+            return fail(409, '교체할 장면이 변경됐습니다. 최신 장면을 다시 선택하세요.', 'VERSION_CONFLICT');
+          }
+          version = Number(target.version) + 1;
+        }
         // Validate every map and image before creating any files or database rows.
         const prepared = bundles.map(bundle => {
           const mapping = new Map(Object.keys(bundle.assets).map(oldId => [oldId, ID()]));
@@ -415,7 +550,7 @@ export function createServer(options: ServerOptions) {
           });
           const original = bundle.manifest.scene, background = original.backgroundAssetId;
           const dimensions = background ? readImageDimensions(bundle.assets[background], bundle.manifest.assets[background].mime) : null;
-          const scene = validatedScene({ ...original, ...(dimensions ?? {}), id: ID(), version: 1,
+          const scene = validatedScene({ ...original, ...(dimensions ?? {}), id: destination ?? ID(), version,
             backgroundAssetId: background ? mapping.get(background) ?? null : null,
             tokens: original.tokens.map(token => ({ ...token, id: ID(), ownerId: null, characterId: null, assetId: token.assetId ? mapping.get(token.assetId) : undefined })),
             objects: original.objects.map(object => ({ ...object, id: ID(), assetId: object.assetId ? mapping.get(object.assetId) : undefined })) });
@@ -427,19 +562,25 @@ export function createServer(options: ServerOptions) {
             writeFileSync(filePath, image.bytes, { flag: 'wx' }); createdPaths.push(filePath);
             db.prepare('INSERT INTO assets(id,roomId,mime,path,visibility,createdAt) VALUES(?,?,?,?,?,?)').run(image.id, roomId, image.mime, image.fileName, 'gm', now());
           }
-          db.prepare('INSERT INTO scenes(id,roomId,version,data,createdAt) VALUES(?,?,1,?,?)').run(scene.id, roomId, JSON.stringify(scene), now());
+          if (destination) {
+            db.prepare('UPDATE scenes SET version=?,data=? WHERE id=? AND roomId=?').run(scene.version, JSON.stringify(scene), destination, roomId);
+          } else {
+            db.prepare('INSERT INTO scenes(id,roomId,version,data,createdAt) VALUES(?,?,1,?,?)').run(scene.id, roomId, JSON.stringify(scene), now());
+          }
         }
         const scenes = prepared.map(map => map.scene);
-        return batch ? { scenes } : scenes[0];
+        return mode === 'batch' ? { scenes } : scenes[0];
       });
     } catch (e) {
       for (const filePath of createdPaths) { try { unlinkSync(filePath); } catch { /* Preserve the original import failure. */ } }
       throw e;
     }
-    res.status(201).json(result); emitRoom(roomId);
+    res.status(status).json(result); emitRoom(roomId);
   });
-  app.post('/api/rooms/:roomId/maps/import', auth, express.raw({ type: ['application/octet-stream', 'application/zip'], limit: '25mb' }), importMaps(false));
-  app.post('/api/rooms/:roomId/maps/import-batch', auth, express.raw({ type: ['application/octet-stream', 'application/zip'], limit: MAX_MAP_IMPORT_ARCHIVE }), importMaps(true));
+  const mapUpload = express.raw({ type: ['application/octet-stream', 'application/zip'], limit: '25mb' });
+  app.post('/api/rooms/:roomId/maps/import', auth, mapUpload, importMaps('single'));
+  app.post('/api/rooms/:roomId/maps/import-batch', auth, express.raw({ type: ['application/octet-stream', 'application/zip'], limit: MAX_MAP_IMPORT_ARCHIVE }), importMaps('batch'));
+  app.post('/api/rooms/:roomId/scenes/:id/replace-map', auth, mapUpload, importMaps('replace'));
   app.get('/api',(_req,res)=>res.json({name:'CoC self-host server'}));
   app.use((req,res)=>error(res,404,'요청한 주소를 찾을 수 없습니다.','NOT_FOUND'));
   app.use((err: Error & { status?: number; type?: string },_req:Request,res:Response,_next:NextFunction)=>error(res,err.status??500,err.status===400?'요청 JSON을 읽을 수 없습니다.':err.message||'서버 오류',err.status===400?'VALIDATION':undefined));
@@ -454,6 +595,7 @@ export function createServer(options: ServerOptions) {
         if (!db.prepare('SELECT 1 FROM sessions WHERE tokenHash=? AND expiresAt>?').get(actor.tokenHash, Date.now())) fail(401, '세션이 만료되었습니다.');
         const roomId = String(payload?.roomId ?? '');
         roomAccess(actor, roomId);
+        const previousRoom = socket.data.subscribedRoom as string | undefined;
         socket.data.subscribedRoom = roomId;
         socket.data.incrementalState = payload?.incremental === true;
         const initial = snapshot(roomId, actor);
@@ -461,19 +603,23 @@ export function createServer(options: ServerOptions) {
         acknowledge({ ok: true });
         socket.emit('state', initial);
         emitRoom(roomId, socket.id);
+        if (previousRoom && previousRoom !== roomId) emitRoom(previousRoom);
       } catch (error) { acknowledge({ error: (error as Error).message }); }
     });
     socket.on('disconnect', () => {
       socketActors.delete(socket.id);
       if (![...socketActors.values()].some(other => other.id === actor.id)) {
         online.delete(actor.id);
-        if (actor.role === 'gm') for (const room of db.prepare('SELECT id FROM rooms').all() as DbRow[]) emitRoom(String(room.id));
-        else if (actor.roomId) emitRoom(actor.roomId);
       }
+      const roomId = socket.data.subscribedRoom ?? actor.roomId;
+      if (roomId) emitRoom(roomId);
     });
   });
   let closing: Promise<void> | undefined;
-  const close = () => closing ??= new Promise<void>(resolveClose => io.close(() => { db.close(); resolveClose(); }));
-  return { app, httpServer, io, close, dataDir };
+  const close = () => closing ??= new Promise<void>(resolveClose => {
+    quickTunnel?.stop();
+    void io.close(() => { db.close(); resolveClose(); });
+  });
+  return { app, httpServer, io, close, dataDir, isInitialized };
 }
 

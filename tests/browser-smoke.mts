@@ -8,13 +8,18 @@ import { chromium, expect } from '@playwright/test';
 import { createServer } from '../apps/server/src/server.ts';
 import { parseCharacterFile } from '@coc/character-format';
 import { unzipSync } from 'fflate';
-import { decodeMapBundle } from '@coc/map-format';
-import type { RoomSnapshot } from '@coc/shared';
+import { decodeMapBundle, encodeMapBundle } from '@coc/map-format';
+import type { RoomSnapshot, TunnelStatus } from '@coc/shared';
 
 const artifacts = resolve('tests/artifacts');
 await mkdir(artifacts, { recursive: true });
 const dataDir = await mkdtemp(join(tmpdir(), 'coc-browser-'));
-const server = createServer({ dataDir, host: '127.0.0.1', port: 0 });
+let tunnelStatus: TunnelStatus = { state: 'off' };
+const server = createServer({ dataDir, host: '127.0.0.1', port: 0, tunnel: {
+  status: () => tunnelStatus,
+  async start() { tunnelStatus = { state: 'ready', url: 'https://browser-smoke-room.trycloudflare.com' }; },
+  stop() { tunnelStatus = { state: 'off' }; }
+} });
 await new Promise<void>(done => server.httpServer.listen(0, '127.0.0.1', done));
 const address = server.httpServer.address();
 assert.ok(address && typeof address !== 'string');
@@ -40,7 +45,7 @@ const pageErrors: string[] = [];
 const consoleErrors: string[] = [];
 const watch = (page: import('@playwright/test').Page) => {
   page.setDefaultTimeout(10000);
-  page.on('pageerror', error => pageErrors.push(error.message));
+  page.on('pageerror', error => pageErrors.push(`${page.url()}\n${error.stack || error.message}`));
   page.on('console', message => { if (message.type() === 'error' && !message.location().url.includes('favicon.ico')) consoleErrors.push(message.text()); });
 };
 try {
@@ -95,11 +100,24 @@ try {
   await expect(builder.locator('.identity-fields').getByLabel('이름', { exact: true })).toHaveValue('브라우저 탐사자');
 
   const gmContext = await browser.newContext({ viewport: { width: 1600, height: 1000 }, acceptDownloads: true });
+  await gmContext.addInitScript(() => {
+    // Plain HTTP over LAN lacks randomUUID, but keeps getRandomValues.
+    Object.defineProperty(globalThis.crypto, 'randomUUID', { value: undefined });
+  });
   const gm = await gmContext.newPage(); watch(gm);
   await gm.goto(base);
   await gm.getByLabel('진행자 이름').fill('브라우저 GM');
   await gm.getByLabel(/^새 암호/).fill('browser-password-123');
   await gm.getByRole('button', { name: '서버 설정', exact: true }).click();
+  const tunnelSwitch = gm.getByRole('switch', { name: 'Cloudflare 터널 사용', exact: true });
+  await expect(tunnelSwitch).not.toBeChecked();
+  await tunnelSwitch.press('Space');
+  await expect(tunnelSwitch).toBeChecked();
+  await expect(gm.locator('.tunnel-url')).toHaveText('https://browser-smoke-room.trycloudflare.com');
+  await gm.reload();
+  await expect(tunnelSwitch).toBeChecked();
+  await tunnelSwitch.uncheck();
+  await expect(gm.locator('.tunnel-state')).toHaveAttribute('data-state', 'off');
   await gm.getByLabel('새 방 이름').fill('안개 속 서재');
   await gm.getByRole('button', { name: '방 만들기' }).click();
   await expect(gm.locator('.connection-state')).toContainText('실시간 연결');
@@ -122,6 +140,23 @@ try {
     const response = await fetch(base + path, { method, headers: { Authorization: `Bearer ${token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined });
     assert.ok(response.ok, await response.clone().text()); return response.json() as Promise<T>;
   };
+  const note = gm.getByLabel('GM 장면 메모', { exact: true });
+  const changeSceneNote = async (gmNotes: string) => {
+    const { scenes: [scene] } = await api<RoomSnapshot>(`/api/rooms/${roomId}/state`);
+    return api(`/api/rooms/${roomId}/scenes/${scene.id}`, stored.token, {
+      version: scene.version, scene: { ...scene, gmNotes }, requestId: randomUUID()
+    }, 'PATCH');
+  };
+  await changeSceneNote('다른 탭에서 먼저 저장한 메모');
+  await expect(note).toHaveValue('다른 탭에서 먼저 저장한 메모');
+  await note.fill('이 탭의 새 초안');
+  await changeSceneNote('다른 탭에서 다시 저장한 메모');
+  await expect(gm.getByRole('button', { name: '저장된 메모 보기' })).toBeVisible();
+  await note.blur();
+  await expect(note).toHaveValue('이 탭의 새 초안');
+  assert.equal((await api<RoomSnapshot>(`/api/rooms/${roomId}/state`)).scenes[0].gmNotes, '다른 탭에서 다시 저장한 메모');
+  await gm.getByRole('button', { name: '저장된 메모 보기' }).click();
+  await expect(note).toHaveValue('다른 탭에서 다시 저장한 메모');
   const invite = await api<{ invite: string }>(`/api/rooms/${roomId}/invite`, stored.token, {});
   const playerContext = await browser.newContext({ viewport: { width: 1440, height: 1000 }, acceptDownloads: true });
   const player = await playerContext.newPage(); watch(player);
@@ -134,13 +169,18 @@ try {
   await player.getByLabel('플레이어 이름', { exact: true }).fill('브라우저 플레이어');
   await player.getByRole('button', { name: '방에 참여', exact: true }).click();
   await expect(player.locator('.connection-state')).toContainText('실시간 연결');
+  await expect(player.getByRole('switch', { name: 'Cloudflare 터널 사용', exact: true })).toHaveCount(0);
   await player.locator('.rail-tabs').getByRole('button', { name: '인물 시트', exact: true }).click();
   await player.locator('.roster-import input[type=file]').setInputFiles(sheetFile);
   await player.getByRole('button', { name: '이 캐릭터 가져오기' }).click();
   await expect(player.locator('.character-roster .approval-tag.pending')).toHaveCount(1);
   await gm.locator('.rail-tabs').getByRole('button', { name: '인물 시트', exact: true }).click();
   await gm.locator('.character-card').filter({ hasText: '브라우저 탐사자' }).click();
+  const gmSheetName = gm.locator('.character-window .identity-fields').getByLabel('이름', { exact: true });
+  await gmSheetName.fill('아직 저장하지 않은 시트 이름');
   await gm.getByRole('button', { name: '시트 승인', exact: true }).click();
+  await expect(gmSheetName).toHaveValue('아직 저장하지 않은 시트 이름');
+  await gmSheetName.fill('브라우저 탐사자');
   await expect(player.locator('.character-roster .approval-tag.approved')).toHaveCount(1);
   await expect(player.locator('.character-window')).toBeVisible();
   const sheetBox = await player.locator('.character-window').boundingBox();
@@ -150,6 +190,9 @@ try {
   await player.mouse.move(resizeBox.x + 10, resizeBox.y + 10); await player.mouse.down();
   await player.mouse.move(resizeBox.x - 110, resizeBox.y - 50, { steps: 5 }); await player.mouse.up();
   await expect.poll(async () => (await player.locator('.character-window').boundingBox())!.width).toBeLessThan(sheetBox.width);
+  const resizedWidth = (await player.locator('.character-window').boundingBox())!.width;
+  await player.getByRole('button', { name: '시트 창 크기 조절 (방향키)', exact: true }).press('ArrowRight');
+  await expect.poll(async () => (await player.locator('.character-window').boundingBox())!.width).toBe(resizedWidth + 16);
   await player.getByRole('button', { name: '관찰력 판정', exact: true }).click();
   await expect(player.locator('.sheet-roll-result')).toContainText(/성공|실패/);
   await expect(player.locator('.sheet-roll-result')).toBeInViewport();
@@ -434,9 +477,7 @@ try {
 
   // Deterministic YouTube API adapter: verify iframe placement and synchronized
   // commands without depending on an external video's network/embed availability.
-  for (const page of [gm, player]) {
-    await page.route('https://www.youtube.com/**', route => route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>BGM test frame</title>' }));
-    await page.evaluate(() => {
+  const installYoutubeStub = () => {
       const target = window as any;
       target.__ytCalls = [];
       target.YT = { Player: class {
@@ -457,7 +498,11 @@ try {
         getIframe() { return this.frame; }
         destroy() { this.playing = false; this.frame.remove(); }
       } };
-    });
+  };
+  for (const page of [gm, player]) {
+    await page.route('https://www.youtube.com/embed/**', route => route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>BGM test frame</title>' }));
+    await page.addInitScript(installYoutubeStub);
+    await page.evaluate(installYoutubeStub);
   }
   await gm.getByLabel('유튜브 BGM 링크', { exact: true }).fill('https://youtu.be/M7lc1UVf-VE');
   await gm.getByRole('button', { name: '링크 적용', exact: true }).click();
@@ -479,7 +524,30 @@ try {
   await gm.getByRole('button', { name: 'BGM 정지', exact: true }).click();
   await expect.poll(() => player.evaluate(() => (window as any).__ytPlayer.playing)).toBe(false);
   await gm.locator('.bgm-settings > summary').click();
+  await gm.getByTestId('map-draw-layer').selectOption('gm');
+  await gm.getByTestId('map-object-upload').setInputFiles(backgroundFile);
+  const privateImage = gm.locator('.map-object[data-map-layer="gm"]');
+  await expect(privateImage.getByTestId('map-gm-marker')).toHaveCount(1);
+  const privateImageId = (await privateImage.getAttribute('data-testid'))!;
+  await expect(player.getByTestId(privateImageId)).toHaveCount(0);
+  await gm.getByLabel('새 토큰 레이어').selectOption('gm');
+  await gm.getByRole('button', { name: '토큰 만들기', exact: true }).click();
+  const gmOnlyToken = gm.locator('.map-token[data-map-layer="gm"]');
+  await expect(gmOnlyToken.getByTestId('map-gm-marker')).toHaveCount(1);
+  const gmOnlyTokenId = (await gmOnlyToken.getAttribute('data-testid'))!;
+  await expect(player.getByTestId(gmOnlyTokenId)).toHaveCount(0);
+  const gmLayerToggle = gm.getByTestId('map-show-gm-layer');
+  await gmLayerToggle.uncheck();
+  await expect(gmOnlyToken).toHaveCount(0);
+  await expect(privateImage).toHaveCount(0);
+  await gmLayerToggle.press('Space');
+  await expect(gmOnlyToken).toHaveCount(1);
+  await privateImage.focus();
+  await expect(gm.getByTestId('map-layer-select')).toHaveValue('gm');
   await gm.screenshot({ path: join(artifacts, 'tabletop-desktop.png'), fullPage: false });
+  await gm.getByTestId('map-layer-select').selectOption('public');
+  await expect(player.getByTestId(privateImageId)).toHaveAttribute('data-map-layer', 'public');
+  await expect(gm.getByTestId('map-draw-layer')).toHaveValue('gm');
   for (const width of [320, 375, 414, 768]) {
     for (const page of [gm, player, builder]) {
       await page.setViewportSize({ width, height: 844 });
@@ -497,9 +565,15 @@ try {
   await player.setViewportSize({ width: 1440, height: 1000 });
   await player.locator('.rail-tabs').getByRole('button', { name: '인물 시트', exact: true }).click();
   await player.locator('.character-card').click();
-  await player.getByRole('button', { name: '인물 삭제', exact: true }).click();
-  await expect(player.getByRole('dialog', { name: '인물 삭제 확인' })).toBeVisible();
-  await player.getByRole('dialog', { name: '인물 삭제 확인' }).getByRole('button', { name: '취소', exact: true }).click();
+  const deleteButton = player.getByRole('button', { name: '인물 삭제', exact: true });
+  await deleteButton.click();
+  const deleteDialog = player.getByRole('dialog', { name: '인물 삭제 확인' });
+  await expect(deleteDialog.getByRole('button', { name: '취소', exact: true })).toBeFocused();
+  await player.keyboard.press('Tab');
+  await expect(deleteDialog.getByRole('button', { name: '삭제하기', exact: true })).toBeFocused();
+  await player.keyboard.press('Escape');
+  await expect(deleteDialog).toHaveCount(0);
+  await expect(deleteButton).toBeFocused();
   assert.equal((await api<RoomSnapshot>(`/api/rooms/${roomId}/state`)).characters.length, 1);
   await player.getByRole('button', { name: '인물 삭제', exact: true }).click();
   await player.getByRole('dialog', { name: '인물 삭제 확인' }).getByRole('button', { name: '삭제하기', exact: true }).click();
@@ -509,6 +583,83 @@ try {
   assert.equal(afterCharacterDelete.characters.length, 0);
   assert.ok(afterCharacterDelete.scenes.every(scene => !scene.tokens.some(token => token.characterId === characterId)));
   assert.ok(afterCharacterDelete.messages.length >= 5, 'deletion preserves historical messages and rolls');
+
+  // Review a portable map, explicitly replace the live scene, then round-trip its default zoom.
+  await gm.setViewportSize({ width: 1600, height: 1000 });
+  const target = afterCharacterDelete.scenes.find(scene => scene.id === afterCharacterDelete.activeSceneId)!;
+  const replacement = encodeMapBundle({
+    manifest: {
+      format: 'coc-map', schemaVersion: 1,
+      scene: { ...target, name: '교체할 관측소', defaultZoom: .75, backgroundAssetId: 'preview-image', tokens: [], objects: [
+        { id: 'floor', type: 'rect', x: 100, y: 100, width: 160, height: 100, color: '#597958', rotation: 0, text: '', layer: 'public' },
+        { id: 'secret', type: 'text', x: 150, y: 150, width: 160, height: 40, color: '#d8ab61', rotation: 0, text: '비밀 표식', layer: 'gm' }
+      ] },
+      assets: { 'preview-image': { path: 'assets/preview.png', mime: 'image/png' } }
+    },
+    assets: { 'preview-image': await readFile(backgroundFile) }
+  });
+  await gm.locator('.map-file-menu summary').click();
+  await gm.getByLabel('맵 파일 불러오기').setInputFiles({ name: 'replacement.cocmap.zip', mimeType: 'application/zip', buffer: Buffer.from(replacement) });
+  const importDialog = gm.getByRole('dialog', { name: '맵 가져오기 검토' });
+  const preview = importDialog.getByTestId('map-import-preview');
+  await expect(preview.locator('image')).toHaveCount(1);
+  await expect(preview.getByText('비밀 표식')).toHaveCount(1);
+  await importDialog.getByRole('checkbox', { name: /미리보기에 GM 전용 표시/ }).uncheck();
+  await expect(preview.getByText('비밀 표식')).toHaveCount(0);
+  await importDialog.getByLabel('가져올 위치').selectOption(target.id);
+  const replaceButton = importDialog.getByRole('button', { name: '기존 장면 교체', exact: true });
+  await expect(replaceButton).toBeDisabled();
+  await importDialog.getByRole('checkbox', { name: /기존 맵/ }).check();
+  await gm.screenshot({ path: join(artifacts, 'tabletop-map-import-preview.png') });
+  await replaceButton.click();
+  await expect(importDialog).toHaveCount(0);
+  await expect(gm.getByTestId('map-zoom-value')).toHaveText('75%');
+  await expect(player.getByTestId('map-canvas')).toHaveAttribute('aria-label', /교체할 관측소/);
+  await expect(player.getByTestId('map-zoom-value')).toHaveText('75%');
+  await expect(player.locator('.map-object[data-map-layer="gm"]')).toHaveCount(0);
+  const portableResponse = await fetch(base + `/api/rooms/${roomId}/scenes/${target.id}/export`, { headers: { Authorization: `Bearer ${stored.token}` } });
+  assert.equal(decodeMapBundle(new Uint8Array(await portableResponse.arrayBuffer())).manifest.scene.defaultZoom, .75);
+  await gm.locator('.map-scene-settings summary').click();
+  await gm.getByLabel('기본 배율 (%)').fill('90');
+  await gm.getByRole('button', { name: '장면 설정 적용' }).click();
+  await expect(player.getByTestId('map-zoom-value')).toHaveText('90%');
+
+  // Opening the GM desk keeps both rooms available, and an explicit invite switches a saved player session.
+  const roomListLink = gm.getByRole('link', { name: '방 목록', exact: true });
+  await roomListLink.click();
+  await expect(gm.locator('.saved-rooms button')).toHaveCount(1);
+  await gm.getByLabel('새 방 이름').fill('새 조사실');
+  await gm.getByRole('button', { name: '방 만들기', exact: true }).click();
+  await expect(gm.locator('.room-ident strong')).toHaveText('새 조사실');
+  const secondRoomId = new URL(gm.url()).searchParams.get('room')!;
+  assert.notEqual(secondRoomId, roomId);
+  await expect(gm.locator('.scene-item')).toHaveCount(0);
+  await expect(player.getByTestId('map-canvas')).toHaveAttribute('aria-label', /교체할 관측소/);
+  const nextInvite = await api<{ url: string }>(`/api/rooms/${secondRoomId}/invite`, stored.token, {});
+  await roomListLink.click();
+  await expect(gm.locator('.saved-rooms button')).toHaveCount(2);
+  await gm.locator('.saved-rooms').getByRole('button', { name: /안개 속 서재/ }).click();
+  await expect(gm.getByTestId('map-canvas')).toHaveAttribute('aria-label', /교체할 관측소/);
+
+  let blockedWebSockets = 0;
+  let polls = 0;
+  await player.routeWebSocket(/\/socket\.io\//, socket => { blockedWebSockets++; socket.close(); });
+  player.on('request', request => {
+    if (request.url().includes('/socket.io/') && request.url().includes('transport=polling')) polls++;
+  });
+  await player.goto(nextInvite.url);
+  await expect(player.getByRole('heading', { name: '조사에 참여하기' })).toBeVisible();
+  await player.getByLabel('플레이어 이름', { exact: true }).fill('새 조사실 참가자');
+  await player.getByRole('button', { name: '방에 참여', exact: true }).click();
+  await expect(player.locator('.connection-state')).toContainText('실시간 연결');
+  assert.equal(new URL(player.url()).searchParams.get('room'), secondRoomId);
+  assert.equal(new URL(player.url()).searchParams.has('invite'), false);
+  await api(`/api/rooms/${secondRoomId}/messages`, stored.token, { text: '폴링 연결 확인', requestId: randomUUID() });
+  await expect(player.locator('.log-entry')).toHaveCount(1);
+  await expect(player.locator('.log-entry')).toContainText('폴링 연결 확인');
+  await expect.poll(() => blockedWebSockets).toBeGreaterThan(0);
+  assert.ok(polls > 0);
+  console.log('Browser PASS: visual map import and explicit replacement, default zoom, multiple room selection, and polling with WebSocket blocked.');
   // The standalone site remains usable with the entire GM process stopped.
   await gm.context().close();
   await player.context().close();

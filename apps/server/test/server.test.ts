@@ -5,13 +5,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { createServer } from '../src/server.ts';
+import { quickTunnelUrl } from '../src/quick-tunnel.ts';
 import { io, type Socket } from 'socket.io-client';
-import type { RoomSnapshot } from '@coc/shared';
+import type { RoomSnapshot, TunnelStatus } from '@coc/shared';
 import { encodeMapBundle } from '../../../packages/map-format/src/index.ts';
+import { bgmPlayhead } from '../../tabletop/src/bgm.ts';
 
-async function started(dataDir: string) {
+async function started(dataDir: string, options: Pick<Parameters<typeof createServer>[0], 'tunnel' | 'startTunnel'> = {}) {
   for (let attempt = 0; attempt < 10; attempt++) {
-    const server = createServer({ dataDir, host: '127.0.0.1', port: 0 });
+    const server = createServer({ dataDir, host: '127.0.0.1', port: 0, ...options });
     await new Promise<void>(resolve => server.httpServer.listen(0, '127.0.0.1', resolve));
     const address = server.httpServer.address();
     assert.ok(address && typeof address === 'object');
@@ -28,6 +30,111 @@ async function started(dataDir: string) {
   }
   throw new Error('Could not allocate an HTTP port accepted by Fetch.');
 }
+
+test('GM tunnel settings persist across restarts and control the public invite address', async () => {
+  const origin = 'https://test-room.example';
+  const quickOrigin = 'https://silver-lake-river-stone.trycloudflare.com';
+  assert.equal(quickTunnelUrl(`2026-12-04T01:00:00Z INF | ${quickOrigin} |`), quickOrigin);
+  for (const line of [`| ${quickOrigin}.example |`, `| ${origin} |`, 'Requesting https://api.trycloudflare.com/tunnel']) {
+    assert.equal(quickTunnelUrl(line), undefined);
+  }
+  let state: TunnelStatus = { state: 'off' };
+  const starts: string[] = [];
+  const tunnel = {
+    status: () => state,
+    async start(localOrigin: string) {
+      if (state.state === 'starting' || state.state === 'ready') return;
+      starts.push(localOrigin);
+      state = { state: 'starting' };
+    },
+    stop() { state = { state: 'off' }; }
+  };
+  const dataDir = await mkdtemp(join(tmpdir(), 'coc-tunnel-status-'));
+  let server = await started(dataDir, { tunnel });
+  try {
+    async function call(path: string, token?: string, data?: unknown, method = data === undefined ? 'GET' : 'POST') {
+      const res = await fetch(server.base + '/api' + path, {
+        method,
+        headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(data === undefined ? {} : { 'Content-Type': 'application/json' }) },
+        body: data === undefined ? undefined : JSON.stringify(data)
+      });
+      return { status: res.status, body: await res.json() };
+    }
+    assert.equal((await call('/info')).body.initialized, false);
+    assert.equal(server.isInitialized(), false);
+    const { body: admin } = await call('/setup', undefined, { password: 'temporary-gm-password-123' });
+    assert.ok(server.isInitialized());
+    const { body: room } = await call('/rooms', admin.token, { name: '터널 대기 방', requestId: 'tunnel-room' });
+    const path = '/rooms/' + room.id + '/invite';
+    assert.deepEqual((await call('/info', admin.token)).body.tunnel, { enabled: false, state: 'off' });
+    assert.deepEqual(starts, []);
+    const local = (await call(path, admin.token, {})).body;
+    assert.equal(new URL(local.url).origin, server.base);
+    const { body: player } = await call('/join', undefined, { invite: local.invite, nickname: '탐사자' });
+    assert.equal((await call('/tunnel', player.token, { enabled: true }, 'PATCH')).status, 403);
+    assert.equal((await call('/tunnel', admin.token, { enabled: 'true' }, 'PATCH')).status, 400);
+    assert.deepEqual(starts, []);
+
+    const enabled = await call('/tunnel', admin.token, { enabled: true }, 'PATCH');
+    assert.deepEqual(enabled.body.tunnel, { enabled: true, state: 'starting' });
+    assert.deepEqual(starts, [server.base]);
+    assert.equal((await call(path, admin.token, {})).status, 503);
+    state = { state: 'ready', url: quickOrigin };
+    const first = (await call(path, admin.token, {})).body;
+    assert.equal(first.invite, local.invite);
+    assert.equal(new URL(first.url).origin, quickOrigin);
+    assert.equal((await call('/info', admin.token)).body.publicUrl, quickOrigin);
+    state = { state: 'offline' };
+    assert.equal((await call(path, admin.token, { rotate: true })).status, 503);
+    assert.equal((await call('/info', admin.token)).body.publicUrl, '');
+    state = { state: 'ready', url: 'https://other-room-clock-hall.trycloudflare.com' };
+    const copied = (await call(path, admin.token, {})).body;
+    assert.equal(copied.invite, first.invite);
+    assert.equal(new URL(copied.url).origin, state.url);
+    assert.equal((await call('/info')).body.tunnel, undefined);
+
+    await server.close();
+    server = await started(dataDir, { tunnel });
+    assert.deepEqual(starts, [starts[0], server.base]);
+    assert.deepEqual((await call('/info', admin.token)).body.tunnel, { enabled: true, state: 'starting' });
+    state = { state: 'ready', url: quickOrigin };
+    const disabled = await call('/tunnel', admin.token, { enabled: false }, 'PATCH');
+    assert.deepEqual(disabled.body.tunnel, { enabled: false, state: 'off' });
+    assert.deepEqual(state, { state: 'off' });
+    assert.equal(new URL((await call(path, admin.token, {})).body.url).origin, server.base);
+    assert.equal((await call('/health')).body.ok, true);
+
+    await server.close();
+    server = await started(dataDir, { tunnel, startTunnel: true });
+    assert.equal(starts.length, 2);
+    assert.deepEqual((await call('/info', admin.token)).body.tunnel, { enabled: false, state: 'off' });
+  } finally {
+    await server.close();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('the Quick Tunnel startup shortcut waits for initial GM setup', async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'coc-tunnel-setup-'));
+  const starts: string[] = [];
+  const server = await started(dataDir, { startTunnel: true, tunnel: {
+    status: () => ({ state: starts.length ? 'starting' : 'off' }),
+    async start(origin) { starts.push(origin); },
+    stop() {}
+  } });
+  try {
+    assert.equal(starts.length, 0);
+    const response = await fetch(server.base + '/api/setup', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: 'new-server-temp-password-123' })
+    });
+    assert.equal(response.status, 201);
+    assert.deepEqual(starts, [server.base]);
+  } finally {
+    await server.close();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
 
 test('auth, room recovery, private snapshots, and persisted state survive restart', async () => {
   const dataDir = await mkdtemp(join(tmpdir(), 'coc-server-'));
@@ -135,6 +242,13 @@ test('incremental socket updates omit unchanged large portraits and redact other
     const hidden = await whisperPatch;
     assert.equal(hidden.messages, undefined);
     assert.equal(JSON.stringify(hidden).includes('다른 사람에게만 보내는 귓속말'), false);
+    const history = new DatabaseSync(join(dataDir, 'coc.sqlite'));
+    try {
+      const insert = history.prepare("INSERT INTO messages(id,roomId,senderId,sender,text,kind,recipientId,createdAt) VALUES(?,?,'gm','GM','비공개 내용','chat',?,'2099-01-01T00:00:00.000Z')");
+      for (let index = 0; index < 200; index++) insert.run(`private-${index}`, rid, p1.body.participant.id);
+    } finally { history.close(); }
+    const visibleHistory = await call(`/api/rooms/${rid}/state`, undefined, p2.body.token);
+    assert.deepEqual(visibleHistory.body.messages.map((message: { text: string }) => message.text), ['짧은 실시간 메시지']);
   } finally {
     socket?.disconnect();
     await server.close();
@@ -164,7 +278,10 @@ test('BGM uploads, synchronized controls, authorized access, and playback state 
     clockNow+=5000;
     const adjust=await call(`/api/rooms/${rid}/bgm`,{version:2,requestId:'bgm-volume',volume:0.2,loop:false},gm,'PATCH');assert.equal(adjust.body.position,25);assert.equal(adjust.body.startedAt,clockNow);assert.equal(adjust.body.playing,true);
     const duplicate=await call(`/api/rooms/${rid}/bgm`,{version:2,requestId:'bgm-volume',volume:0.2,loop:false},gm,'PATCH');assert.deepEqual(duplicate.body,adjust.body);
-    clockNow+=4000;const runtime=await call(`/api/rooms/${rid}/state`,undefined,gm);assert.equal(runtime.body.bgm.position,29);
+    clockNow+=4000;
+    const runtime=await call(`/api/rooms/${rid}/state`,undefined,player.body.token);
+    assert.deepEqual(runtime.body.bgm,adjust.body);
+    assert.equal(bgmPlayhead(runtime.body.bgm, clockNow), 29);
     const seek=await call(`/api/rooms/${rid}/bgm`,{version:3,requestId:'bgm-seek',position:55},gm,'PATCH');assert.equal(seek.body.position,55);assert.equal(seek.body.startedAt,clockNow);
     clockNow+=3000;
     const pause=await call(`/api/rooms/${rid}/bgm`,{version:4,requestId:'bgm-pause',playing:false},gm,'PATCH');assert.equal(pause.body.playing,false);assert.equal(pause.body.startedAt,null);assert.equal(pause.body.position,58);

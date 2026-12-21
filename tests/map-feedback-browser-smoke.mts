@@ -47,7 +47,7 @@ try {
   const common = { layer: 'public' as const, rotation: 0, color: '#86c6cf', text: '', opacity: 1, strokeWidth: 12 };
   const objects: MapObject[] = [
     { ...common, id: 'smooth-rect', type: 'rect', x: 800, y: 1000, width: 650, height: 450 },
-    { ...common, id: 'smooth-image', type: 'image', x: 2800, y: 1000, width: 650, height: 450, assetId: image.id },
+    { ...common, id: 'smooth-image', type: 'image', x: 2800, y: 1000, width: 650, height: 450, rotation: -720, assetId: image.id },
     { ...common, id: 'smooth-line', type: 'line', x: 1000, y: 2600, width: 700, height: 0, points: [{ x: 1000, y: 2600 }, { x: 1700, y: 2600 }] },
     { ...common, id: 'smooth-path', type: 'path', x: 3000, y: 2400, width: 700, height: 400, points: Array.from({ length: 2000 }, (_, index) => ({ x: 3000 + index * 700 / 1999, y: 2600 + Math.sin(index / 50) * 200 })) },
     { ...common, id: 'growing-text', type: 'text', x: 1000, y: 4000, width: 1400, height: 600, text: '커지는 글자', fontSize: 180 },
@@ -146,7 +146,100 @@ try {
   }
   console.log('Feedback: shape/line/large-path rotation remains continuous across 180 degrees.');
 
+  const turnShape = (await scene()).objects.find(item => item.id === 'smooth-rect')!;
+  const turnCenter = await screenAt(gm, turnShape.x + turnShape.width / 2, turnShape.y + turnShape.height / 2);
+  await gm.mouse.click(turnCenter.x, turnCenter.y);
+  const turnHandle = await gm.getByTestId('map-object-rotate').boundingBox(); assert.ok(turnHandle);
+  const startX = turnHandle.x + turnHandle.width / 2, startY = turnHandle.y + turnHandle.height / 2;
+  const turnRadius = Math.hypot(startX - turnCenter.x, startY - turnCenter.y);
+  let radians = Math.atan2(startY - turnCenter.y, startX - turnCenter.x), display = turnShape.rotation;
+  const angleInput = gm.getByTestId('map-object-rotation');
+  await gm.mouse.move(startX, startY); await gm.mouse.down();
+  for (const [direction, steps] of [[1, 17], [-1, 19]]) {
+    for (let step = 0; step < steps; step++) {
+      radians += direction * Math.PI / 4;
+      await gm.mouse.move(turnCenter.x + Math.cos(radians) * turnRadius, turnCenter.y + Math.sin(radians) * turnRadius);
+      await frames(gm);
+      const current = await rotation(gm, turnShape.id);
+      const delta = ((current - display + 540) % 360) - 180;
+      assert.ok(Math.abs(delta - direction * 45) < 1, `rotation follows the pointer across zero: ${display} → ${current}`);
+      assert.ok(current >= 0 && current < 360);
+      const shown = Number(await angleInput.inputValue());
+      assert.ok(shown >= 0 && shown < 360);
+      display = current;
+    }
+  }
+  await gm.mouse.up();
+  await expect.poll(async () => (await scene()).objects.find(item => item.id === turnShape.id)?.rotation).toBeCloseTo(display);
+
+  const legacyImage = (await scene()).objects.find(item => item.id === 'smooth-image')!;
+  const legacyCenter = await screenAt(gm, legacyImage.x + legacyImage.width / 2, legacyImage.y + legacyImage.height / 2);
+  await gm.mouse.click(legacyCenter.x, legacyCenter.y);
+  await expect(angleInput).toHaveValue('0');
+  await angleInput.focus(); await angleInput.blur();
+  assert.equal((await scene()).objects.find(item => item.id === legacyImage.id)?.rotation, -720);
+  for (const [entered, expected] of [['-721.5', '358.5'], ['1081.25', '1.25']]) {
+    await angleInput.fill(entered); await angleInput.press('Enter');
+    await expect(angleInput).toHaveValue(expected);
+    await expect.poll(async () => (await scene()).objects.find(item => item.id === legacyImage.id)?.rotation).toBe(Number(expected));
+    await expect(angleInput).toBeEnabled();
+  }
+
+  // Losing capture can send the real pointerup outside the map.
+  const rotating = (await scene()).objects.find(item => item.id === 'smooth-path')!;
+  const rotateCenter = await screenAt(gm, rotating.x + rotating.width / 2, rotating.y + rotating.height / 2);
+  await gm.mouse.click(rotateCenter.x, rotateCenter.y);
+  const rotateHandle = gm.getByTestId('map-object-rotate');
+  const handleCenter = await rotateHandle.boundingBox(); assert.ok(handleCenter);
+  await gm.mouse.move(handleCenter.x + handleCenter.width / 2, handleCenter.y + handleCenter.height / 2);
+  const viewport = gm.getByTestId('map-viewport');
+  await viewport.evaluate(element => {
+    element.addEventListener('pointerdown', event => element.setAttribute('data-test-pointer-id', String((event as PointerEvent).pointerId)), { once: true });
+  });
+  await gm.mouse.down();
+  await gm.mouse.move(rotateCenter.x + 34, rotateCenter.y + 34); await frames(gm);
+  assert.notEqual(await rotation(gm, rotating.id), rotating.rotation);
+  const beforePivot = await rotation(gm, rotating.id);
+  await gm.mouse.move(rotateCenter.x, rotateCenter.y); await frames(gm);
+  await gm.mouse.move(rotateCenter.x - 34, rotateCenter.y - 34); await frames(gm);
+  assert.equal(await rotation(gm, rotating.id), beforePivot, 'passing through the pivot does not flip the object');
+  const beforeCaptureLoss = patches.length;
+  await viewport.evaluate(viewport => {
+    const pointerId = Number(viewport.getAttribute('data-test-pointer-id'));
+    const captured = [viewport, viewport.querySelector('svg')!].find(element => element.hasPointerCapture(pointerId));
+    if (!captured) throw new Error('Expected the map to capture the pressed pointer');
+    captured.releasePointerCapture(pointerId);
+  });
+  await gm.mouse.move(5, 5); await gm.mouse.up();
+  await gm.mouse.move(rotateCenter.x, rotateCenter.y - 34);
+  await expect.poll(() => rotation(gm, rotating.id)).toBe(rotating.rotation);
+  await expect(gm.getByTestId('map-draw-stroke-width')).toBeEnabled();
+  assert.equal(patches.length, beforeCaptureLoss, 'an interrupted rotation must not save');
+  for (const interruption of ['pointermove', 'pointercancel', 'blur']) {
+    await gm.mouse.move(handleCenter.x + handleCenter.width / 2, handleCenter.y + handleCenter.height / 2);
+    await gm.mouse.down(); await gm.mouse.move(rotateCenter.x + 34, rotateCenter.y + 34); await frames(gm);
+    assert.notEqual(await rotation(gm, rotating.id), rotating.rotation);
+    await viewport.evaluate((element, type) => {
+      if (type === 'blur') { window.dispatchEvent(new Event('blur')); return; }
+      const pointerId = Number(element.getAttribute('data-test-pointer-id'));
+      element.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId, buttons: 0, pointerType: 'mouse' }));
+    }, interruption);
+    await expect.poll(() => rotation(gm, rotating.id)).toBe(rotating.rotation);
+    await gm.mouse.up();
+    assert.equal(patches.length, beforeCaptureLoss);
+  }
+  console.log('Feedback: normalized rotation, direct input and interrupted pointer gestures passed.');
+
+  const sameCellStart = await screenAt(gm, 4400, 2200), sameCellEnd = await screenAt(gm, 4450, 2250);
+  await gm.getByTestId('map-tool-line').click();
+  const beforeSameCell = (await scene()).version;
+  await gm.mouse.move(sameCellStart.x, sameCellStart.y); await gm.mouse.down();
+  await gm.mouse.move(sameCellEnd.x, sameCellEnd.y); await frames(gm); await gm.mouse.up();
+  await expect(gm.getByTestId('map-draw-stroke-width')).toBeEnabled();
+  assert.equal((await scene()).version, beforeSameCell, 'a snapped line with identical endpoints is not saved');
+
   await gm.getByTestId('map-grid-toggle').uncheck();
+  await gm.getByTestId('map-tool-select').click();
   const text = (await scene()).objects.find(item => item.id === 'growing-text')!;
   const textAt = await screenAt(gm, text.x + text.width / 2, text.y + text.height / 2); await gm.mouse.click(textAt.x, textAt.y); await frames(gm);
   const originalFont = await screenFont(gm, '[data-testid="map-object-growing-text"] text');
@@ -203,6 +296,24 @@ try {
   await gm.getByTestId('map-object-stroke-width').fill('12'); await gm.getByTestId('map-object-stroke-width').blur();
   await expect.poll(async () => (await scene()).objects.find(item => item.id === thickLine.id)?.strokeWidth).toBe(12);
   await gm.getByTestId('map-draw-stroke-width').fill('12');
+  const horizontalX = gm.getByTestId('map-object-x');
+  await horizontalX.fill('4600'); await horizontalX.blur();
+  await expect.poll(async () => (await scene()).objects.find(item => item.id === thickLine.id)?.x).toBe(4600);
+  const horizontal = (await scene()).objects.find(item => item.id === thickLine.id)!;
+  assert.equal(horizontal.height, 0);
+  assert.deepEqual(horizontal.points, thickLine.points!.map(point => ({ x: point.x + (4600 - thickLine.x), y: point.y })));
+
+  const bottom = await screenAt(gm, 4900, 3400), top = await screenAt(gm, 4900, 2800);
+  await gm.mouse.move(bottom.x, bottom.y); await gm.mouse.down(); await gm.mouse.move(top.x, top.y); await gm.mouse.up();
+  await expect.poll(async () => (await scene()).objects.filter(item => item.type === 'line').length).toBe(3);
+  const vertical = (await scene()).objects.find(item => item.type === 'line' && item.width === 0)!;
+  assert.ok(vertical.points && vertical.points[0]!.y > vertical.points[1]!.y);
+  await gm.getByTestId('map-object-height').fill('800'); await gm.getByTestId('map-object-height').blur();
+  await expect.poll(async () => (await scene()).objects.find(item => item.id === vertical.id)?.height).toBe(800);
+  const longer = (await scene()).objects.find(item => item.id === vertical.id)!;
+  assert.equal(longer.width, 0);
+  assert.ok(longer.points!.every(point => point.x === longer.x));
+  assert.ok(Math.abs(longer.points![0]!.y - (longer.y + 800)) < .001 && Math.abs(longer.points![1]!.y - longer.y) < .001);
   console.log('Feedback: adjustable/resizable text, high-resolution creation, undo/redo, and maximum stroke persistence passed.');
 
   // The existing character choice controls both chat and dice; no selection uses the nickname.

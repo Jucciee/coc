@@ -131,6 +131,7 @@ try {
   await expect.poll(async () => (await scene()).objects.find(object => object.type === 'text')?.text).toBe('화면에서 바로 쓰는 메모\n두 번째 줄');
   const textScene = await scene(), text = textScene.objects.find(object => object.type === 'text')!;
   assert.ok(Math.abs(text.x - Math.min(800, textScene.width - text.width)) < 1 && Math.abs(text.y - 1600) < 1);
+  await expect(gm.getByTestId('map-tool-text')).toBeEnabled();
   const cancelAt = await worldToScreen(gm, 200, 1700); await gm.mouse.click(cancelAt.x, cancelAt.y); await gm.getByTestId('map-text-input').fill('취소할 메모'); await gm.getByTestId('map-text-input').press('Escape');
   assert.equal((await scene()).objects.filter(object => object.type === 'text').length, 1);
   await gm.getByTestId('map-tool-select').click();
@@ -168,7 +169,9 @@ try {
   assert.ok(labels.screenFont >= 12, 'large token labels remain readable with the full portrait map fitted');
   await expect(hugeToken.locator('.map-token-health')).toHaveText(`HP ${firstCharacter.data.hp.current}/${firstCharacter.data.hp.max}`);
   await gm.locator('.map-scene-settings summary').click(); await gm.getByLabel('장면 이름', { exact: true }).fill('수정한 세로 지도');
-  assert.equal(await gm.locator('.scene-config input[type=number]').count(), 0);
+  await expect(gm.locator('.scene-config input[type=number]')).toHaveCount(1);
+  await expect(gm.getByRole('spinbutton', { name: '기본 배율 (%)' })).toHaveValue('');
+  await expect(gm.locator('.scene-size-info')).toContainText('2140 × 2840');
   await gm.getByRole('button', { name: '장면 설정 적용' }).click();
   await expect.poll(async () => (await scene()).name).toBe('수정한 세로 지도');
   await expect(gm.locator('.map-scene-settings')).not.toHaveAttribute('open', '');

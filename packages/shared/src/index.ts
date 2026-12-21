@@ -24,6 +24,8 @@ export interface MapPoint { x: number; y: number }
 export const DEFAULT_MAP_STROKE_WIDTH = 12;
 export const MAX_MAP_STROKE_WIDTH = 256;
 export const MAX_MAP_FONT_SIZE = 4096;
+export const MIN_MAP_ZOOM = .05;
+export const MAX_MAP_ZOOM = 4;
 export interface MapObject {
   id: string; type: 'rect' | 'line' | 'text' | 'image' | 'path'; layer: 'public' | 'gm';
   x: number; y: number; width: number; height: number; rotation: number; color: string; text: string; assetId?: string; points?: MapPoint[]; opacity?: number; strokeWidth?: number; fontSize?: number;
@@ -34,7 +36,7 @@ export function tokenOwnerId(token: Token, characters: readonly Pick<Character, 
   const character = characters.find(item => item.id === token.characterId);
   return character ? character.ownerId : token.ownerId;
 }
-export interface Scene { id: string; name: string; width: number; height: number; grid: Grid; backgroundAssetId: string | null; objects: MapObject[]; tokens: Token[]; gmNotes?: string; version: number }
+export interface Scene { id: string; name: string; width: number; height: number; grid: Grid; backgroundAssetId: string | null; objects: MapObject[]; tokens: Token[]; gmNotes?: string; defaultZoom?: number; version: number }
 export interface RoomSummary { id: string; name: string; updatedAt: string }
 export type Difficulty = 'regular' | 'hard' | 'extreme';
 export interface PercentileResult { value: number; unit: number; tens: number[]; selectedTen: number; target: number; difficulty: Difficulty; modifier: number; outcome: string; passed: boolean; threshold: number }
@@ -44,6 +46,8 @@ export type BgmSource = { type: 'upload'; assetId: string; name: string } | { ty
 export interface RoomBgm { source: BgmSource | null; playing: boolean; loop: boolean; volume: number; position: number; startedAt: number | null; version: number }
 export interface RoomSnapshot { id: string; name: string; revision: number; activeSceneId: string | null; participants: Participant[]; characters: Character[]; scenes: Scene[]; messages: Message[]; savedAt: string; bgm?: RoomBgm }
 export interface SessionResponse { token: string; participant: Participant; roomId?: string; recoveryCode?: string }
-export interface ServerInfo { initialized: boolean; host: string; port: number; publicUrl: string; dataDir?: string; version: string }
+export type TunnelStatus = { state: 'off' | 'waiting' | 'starting' | 'offline' } | { state: 'ready'; url: string };
+export type TunnelSettings = TunnelStatus & { enabled: boolean };
+export interface ServerInfo { initialized: boolean; host: string; port: number; publicUrl: string; dataDir?: string; tunnel?: TunnelSettings; version: string }
 export interface MapManifest { format: 'coc-map'; schemaVersion: 1; scene: Scene; assets: Record<string, { path: string; mime: string }> }
 export interface MapBundle { manifest: MapManifest; assets: Record<string, Uint8Array> }

@@ -77,15 +77,16 @@ try {
   assert.equal((await scene()).version, initial.version + 1, 'selection alone must not save a map');
   await dragAt(gm, 175, 150, 35, 20);
   await expect(gm.getByTestId('map-undo')).toBeEnabled();
+  const gmViewport = gm.getByTestId('map-viewport');
   const moved = (await scene()).objects[0]!;
   sameCamera(stable, await metrics(gm));
   assert.ok(moved.x > 100 && moved.y > 100);
   await gm.getByTestId('map-undo').click(); await expect.poll(async () => (await scene()).objects[0]!.x).toBe(100);
   await expect(player.getByTestId('map-object-test-wall').locator('rect').first()).toHaveAttribute('x', '100');
-  await expect(gm.getByTestId('map-redo')).toBeEnabled(); await gm.keyboard.press('Control+Shift+z');
+  await expect(gm.getByTestId('map-redo')).toBeEnabled(); await gmViewport.press('Control+Shift+z');
   await expect.poll(async () => (await scene()).objects[0]!.x).toBe(moved.x);
-  await expect(gm.getByTestId('map-undo')).toBeEnabled(); await gm.keyboard.press('Control+z'); await expect.poll(async () => (await scene()).objects[0]!.x).toBe(100);
-  await expect(gm.getByTestId('map-redo')).toBeEnabled(); await gm.keyboard.press('Control+y'); await expect.poll(async () => (await scene()).objects[0]!.x).toBe(moved.x);
+  await expect(gm.getByTestId('map-undo')).toBeEnabled(); await gmViewport.press('Control+z'); await expect.poll(async () => (await scene()).objects[0]!.x).toBe(100);
+  await expect(gm.getByTestId('map-redo')).toBeEnabled(); await gmViewport.press('Control+y'); await expect.poll(async () => (await scene()).objects[0]!.x).toBe(moved.x);
   await clickAt(gm, moved.x + 75, moved.y + 50); await gm.getByTestId('map-delete-selected').click();
   await expect.poll(async () => (await scene()).objects.length).toBe(0);
   await gm.getByTestId('map-undo').click(); await expect.poll(async () => (await scene()).objects.length).toBe(1);
@@ -112,7 +113,8 @@ try {
   await expect(player.getByTestId('map-undo')).toBeEnabled(); const playerMoved = (await scene()).tokens.find(item => item.id === token.id)!;
   await player.getByTestId('map-undo').click(); await expect.poll(async () => (await scene()).tokens.find(item => item.id === token.id)!.x).toBe(820);
   await expect(gm.getByTestId(`map-token-${token.id}`)).toHaveAttribute('transform', 'translate(820,330)');
-  await expect(player.getByTestId('map-redo')).toBeEnabled(); await player.keyboard.press('Control+Shift+z'); await expect.poll(async () => (await scene()).tokens.find(item => item.id === token.id)!.x).toBe(playerMoved.x);
+  const playerViewport = player.getByTestId('map-viewport');
+  await expect(player.getByTestId('map-redo')).toBeEnabled(); await playerViewport.press('Control+Shift+z'); await expect.poll(async () => (await scene()).tokens.find(item => item.id === token.id)!.x).toBe(playerMoved.x);
   // Same-field concurrent edits are rejected without overwriting the newer value.
   const changed = await scene();
   await api(prefix + `/scenes/${made.id}`, gmSession.token, { version: changed.version, requestId: randomUUID(), scene: { ...changed, objects: changed.objects.map(item => item.id === newObject.id ? { ...item, text: '다른 편집' } : item) } }, 'PATCH');
@@ -127,9 +129,37 @@ try {
   await expect.poll(async () => (await scene()).tokens.length).toBe(1);
   await gm.getByTestId('map-undo').click(); await expect.poll(async () => (await scene()).tokens.length).toBe(2);
   await expect(player.getByTestId(`map-token-${extraToken.id}`)).toBeVisible();
+  const lineTool = gm.getByTestId('map-tool-line');
+  await lineTool.press('Space'); await expect(lineTool).toHaveClass(/selected/);
+  const chat = gm.getByRole('textbox', { name: '채팅과 주사위 입력' });
+  await chat.focus(); await gm.keyboard.press('Space'); await expect(chat).toHaveValue(' ');
+  const beforeChatKeys = (await scene()).version;
+  await gm.keyboard.press('Escape'); await gm.keyboard.press('Control+z');
+  await expect(lineTool).toHaveClass(/selected/);
+  assert.equal((await scene()).version, beforeChatKeys);
+  await gmViewport.press('Escape');
+  await expect(gm.getByTestId('map-tool-select')).toHaveClass(/selected/);
+  const wall = gm.getByTestId('map-object-test-wall');
+  await gm.keyboard.press('Tab');
+  await expect(wall).toBeFocused(); await expect(wall).toHaveAttribute('aria-pressed', 'true');
+  const wallX = (await scene()).objects.find(item => item.id === 'test-wall')!.x;
+  await gm.keyboard.press('ArrowRight');
+  await expect.poll(async () => (await scene()).objects.find(item => item.id === 'test-wall')?.x).toBe(wallX + 10);
+  await expect(gm.getByTestId('map-undo')).toBeEnabled();
+  await gm.keyboard.press('Control+z');
+  await expect.poll(async () => (await scene()).objects.find(item => item.id === 'test-wall')?.x).toBe(wallX);
+
+  const own = player.getByTestId(`map-token-${token.id}`), unowned = player.getByTestId(`map-token-${extraToken.id}`);
+  await own.focus(); await expect(own).toHaveAttribute('aria-pressed', 'true');
+  await player.keyboard.press('Shift+ArrowDown');
+  await expect.poll(async () => (await scene()).tokens.find(item => item.id === token.id)?.y).toBe(playerMoved.y + 1);
+  const beforeReadOnly = (await scene()).tokens.find(item => item.id === extraToken.id)!;
+  await unowned.focus(); await player.keyboard.press('ArrowRight');
+  assert.deepEqual((await scene()).tokens.find(item => item.id === extraToken.id), beforeReadOnly);
+
   await gmContext.setOffline(true); await expect(gm.locator('.connection-state')).toContainText('연결 끊김');
   await expect(gm.getByTestId('map-undo')).toBeDisabled(); await expect(gm.getByTestId('map-redo')).toBeDisabled();
-  const offlineVersion = (await scene()).version; await gm.keyboard.press('Control+z'); assert.equal((await scene()).version, offlineVersion);
+  const offlineVersion = (await scene()).version; await gmViewport.press('Control+z'); assert.equal((await scene()).version, offlineVersion);
   await gmContext.setOffline(false); await expect(gm.locator('.connection-state')).toContainText('실시간 연결');
   await gm.getByTestId('map-zoom-reset').click(); await expect(gm.getByTestId('map-zoom-value')).toHaveText('100%'); await frames(gm);
   const landscapeViewport = gm.getByTestId('map-viewport'), landscapeBox = await landscapeViewport.boundingBox(); assert.ok(landscapeBox);
@@ -172,6 +202,9 @@ try {
     return { left, max, computedMax: element.scrollWidth - element.clientWidth, stageLeft: stage.left, stageRight: stage.right, visibleRight: box.left + element.clientLeft + element.clientWidth };
   }); assert.ok(Math.abs(right.left - right.max) <= 1, `right map edge reachable: ${JSON.stringify(right)}`);
   assert.ok(right.stageRight <= right.visibleRight + 1, `entire right border remains visible at the end: ${JSON.stringify(right)}`);
+  await viewport.focus();
+  await gm.keyboard.press('ArrowLeft');
+  assert.ok((await metrics(gm)).left < right.left, 'a focused empty map pans with arrow keys');
   await gm.keyboard.down('Space'); await panFromCenter(700); await gm.keyboard.up('Space'); assert.equal((await metrics(gm)).left, 0);
   assert.equal(await gm.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
   await gm.screenshot({ path: join(artifacts, 'map-edit-history-horizontal.png'), fullPage: true });

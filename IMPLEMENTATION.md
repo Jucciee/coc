@@ -2,6 +2,15 @@
 
 All agents read PLAN.md. Stack: Node 24 built-in node:sqlite, Express 5, Socket.IO 4, React 19 + Vite + TypeScript, fflate ZIP. No native node modules. Root owns package.json, tsconfig.json, packages/shared, integration tests, deployment scripts/docs. Keep your changes in assigned folders. All shared types are in @coc/shared (packages/shared/src/index.ts). ES modules throughout.
 
+## Map import, room selection, and Quick Tunnel
+
+GM login opens the room desk. The desk can create a room or open a stored room. A direct room URL opens the selected room. Each room stores its own invite, scenes, characters, chat, and BGM. A player opening an explicit invite can join a different room.
+
+`Scene.defaultZoom` is optional and accepts values from 0.05 to 4. It is saved in map ZIP files and applied when opening the scene. The import dialog previews the map and can replace an explicitly selected scene with a single map.
+
+- POST /api/rooms/:roomId/scenes/:id/replace-map accepts a single raw map ZIP with X-Scene-Version and X-Request-Id. GM only. The server checks the current scene version, resolves assets and remaps entity IDs transactionally, and keeps the scene ID and active scene selection.
+- PATCH /api/tunnel {enabled:boolean} saves the GM's server-wide Quick Tunnel preference in SQLite. Startup restores the saved value after GM setup. The tunnel launcher provides an enabled default for a fresh data folder. ServerInfo and room invites use the managed URL after the HTTPS probe succeeds. Socket.IO clients connect with HTTP polling and upgrade to WebSocket when available.
+
 ## 0.4.2 additions
 
 The map SVG sits inside a grid surface with max-content dimensions and 100% minimum width/height. The surface fills the viewport when the map is smaller, centering the map on each axis, and expands to contain the full SVG when zoomed larger. Viewport alignment stays start/block so oversized content never gets a negative scroll origin. Fit calculations subtract SVG borders to avoid unnecessary scrollbars. SVG screen matrices account for the centered offset in all drawing and pointer gestures.

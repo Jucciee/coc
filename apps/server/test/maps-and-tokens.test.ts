@@ -86,7 +86,7 @@ test('linked tokens follow the character owner, transfers update every scene, an
   } finally { await f.close(); }
 });
 
-test('batch map imports restore every scene atomically, remap images and identifiers, and replay without duplicates', async () => {
+test('map imports and explicit replacement are atomic, versioned and idempotent', async () => {
   const f = await fixture();
   try {
     const original = (await f.snapshot()).scenes[0];
@@ -124,5 +124,44 @@ test('batch map imports restore every scene atomically, remap images and identif
     assert.deepEqual(await f.snapshot(), saved); assert.deepEqual(await readdir(join(f.dataDir, 'assets')), filesSaved);
     db.exec('DROP TRIGGER fail_second_map'); db.close();
     assert.equal((await upload(single)).body.scenes.length, 1);
+
+    const replacement = encodeMapBundle({ ...bundle, manifest: { ...bundle.manifest, scene: { ...bundle.manifest.scene, defaultZoom: .75 } } });
+    const scenePath = f.prefix + '/scenes/' + original.id;
+    const replace = async (data: Uint8Array, version: number, requestId: string = randomUUID(), token = f.gm.token) => {
+      const response = await fetch(f.base + '/api' + scenePath + '/replace-map', {
+        method: 'POST', body: Uint8Array.from(data).buffer,
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/zip', 'X-Request-Id': requestId, 'X-Scene-Version': String(version) }
+      });
+      return { status: response.status, body: await response.json() };
+    };
+    const beforeReplace = await f.snapshot(), assetsBeforeReplace = await readdir(join(f.dataDir, 'assets'));
+    assert.equal((await replace(replacement, original.version, randomUUID(), f.p1.token)).status, 403);
+    assert.equal((await replace(replacement, original.version + 1)).status, 409);
+    assert.equal((await replace(new Uint8Array(10), original.version)).status, 400);
+    assert.deepEqual(await f.snapshot(), beforeReplace);
+    assert.deepEqual(await readdir(join(f.dataDir, 'assets')), assetsBeforeReplace);
+    const failedUpdate = new DatabaseSync(join(f.dataDir, 'coc.sqlite'));
+    failedUpdate.exec("CREATE TRIGGER fail_map_replace BEFORE UPDATE ON scenes BEGIN SELECT RAISE(ABORT,'simulated replacement failure'); END");
+    assert.equal((await replace(replacement, original.version)).status, 500);
+    failedUpdate.exec('DROP TRIGGER fail_map_replace'); failedUpdate.close();
+    assert.deepEqual(await f.snapshot(), beforeReplace);
+    assert.deepEqual(await readdir(join(f.dataDir, 'assets')), assetsBeforeReplace);
+
+    const changed = await replace(replacement, original.version, 'replace-existing-map');
+    assert.equal(changed.status, 200);
+    const next = changed.body as Scene;
+    assert.equal(next.id, original.id); assert.equal(next.version, original.version + 1);
+    assert.equal(next.defaultZoom, .75); assert.equal(next.gmNotes, '비밀 메모');
+    assert.equal(next.tokens[0].ownerId, null); assert.equal(next.tokens[0].characterId, null);
+    const afterReplace = await f.snapshot();
+    assert.equal(afterReplace.activeSceneId, original.id);
+    assert.deepEqual(afterReplace.scenes.filter(item => item.id !== original.id), beforeReplace.scenes.filter(item => item.id !== original.id));
+    assert.equal(afterReplace.revision, beforeReplace.revision + 1);
+    assert.deepEqual((await replace(replacement, original.version, 'replace-existing-map')).body, next);
+    assert.deepEqual(await f.snapshot(), afterReplace);
+    const publicScene = ((await f.call(f.prefix + '/state', f.p1.token)).body as RoomSnapshot).scenes[0];
+    assert.equal(publicScene.defaultZoom, .75);
+    assert.equal(publicScene.objects.length, 0);
+    assert.equal(publicScene.gmNotes, undefined);
   } finally { await f.close(); }
 });

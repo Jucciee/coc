@@ -12,7 +12,7 @@ const target = join(root, 'release', 'coc-windows-' + new Date().toISOString().r
 await mkdir(join(target, 'runtime'), { recursive: true });
 for (const dir of ['apps/server/dist', 'apps/tabletop/dist', 'apps/character-builder/dist']) await cp(join(root, dir), join(target, dir), { recursive: true });
 await cp(process.execPath, join(target, 'runtime', 'node.exe'));
-for (const file of ['Start-CoC.ps1', 'Start-CoC.cmd', '.env.example', 'Caddyfile.example', 'README.md', 'PLAN.md', 'IMPLEMENTATION.md', 'VALIDATION.md', 'REVISIONS.md']) await cp(join(root, file), join(target, file));
+for (const file of ['Start-CoC.ps1', 'Start-CoC.cmd', 'Start-CoC-Tunnel.cmd', '.env.example', 'Caddyfile.example', 'README.md', 'PLAN.md', 'IMPLEMENTATION.md', 'VALIDATION.md', 'REVISIONS.md', 'MAP_AUTHORING.md']) await cp(join(root, file), join(target, file));
 const { version } = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
 await writeFile(join(target, 'package.json'), JSON.stringify({ name: 'coc-portable-server', version, private: true, type: 'module', dependencies: { express: '^5.1.0', 'socket.io': '^4.8.1', fflate: '^0.8.2' } }, null, 2));
 const npmCli = process.env.npm_execpath;
@@ -21,3 +21,4 @@ const install = spawnSync(process.execPath, [npmCli, 'install', '--omit=dev', '-
 if (install.status !== 0) throw new Error('Production dependency installation failed. Package retained at ' + target);
 console.log('\nPortable Windows package ready: ' + target);
 console.log('Copy this folder, then double-click Start-CoC.cmd. Preserve the data folder or COC_DATA_DIR on updates.');
+console.log('Manage Cloudflare Quick Tunnel from the GM screen.');

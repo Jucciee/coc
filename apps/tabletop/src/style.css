@@ -94,7 +94,6 @@ a { color: inherit; }
 .map-stage { width: 100%; height: auto; max-height: calc(100vh - 195px); display: block; border: 1px solid var(--color-map-outline); background: var(--color-map-canvas); box-shadow: 0 14px 40px var(--color-shadow); touch-action: none; user-select: none; }
 .map-object, .map-token { cursor: grab; }
 .map-object:active, .map-token:active { cursor: grabbing; }
-.map-object.gm-layer { stroke-dasharray: 5 4; opacity: .78; }
 .map-object.selected > rect { stroke-dasharray: 7 4; }
 .map-token circle { filter: drop-shadow(0 2px 3px var(--color-shadow)); }
 .empty-map { width: min(100%, 520px); padding: 55px 20px; text-align: center; color: var(--color-ink-2); }
@@ -252,8 +251,8 @@ a { color: inherit; }
 .full-button { width: 100%; min-height: 35px; font-size: 10px; }
 .loading-screen { min-height: 100vh; display: grid; align-content: center; justify-items: center; gap: 10px; color: var(--color-ink-2); }
 .loading-screen p { margin: 0; }
-.modal-backdrop { position: fixed; z-index: 30; inset: 0; display: grid; place-items: center; padding: 18px; background: var(--color-overlay); }
-.dialog-panel { position: relative; width: min(100%, 500px); padding: 25px; border: 1px solid var(--color-rule); background: var(--color-paper-2); box-shadow: 0 20px 60px var(--color-shadow); }
+.dialog-panel { width: min(calc(100vw - 36px), 500px); padding: 25px; border: 1px solid var(--color-rule); background: var(--color-paper-2); color: var(--color-ink); box-shadow: 0 20px 60px var(--color-shadow); }
+.dialog-panel::backdrop { background: var(--color-overlay); }
 .dialog-panel h2 { margin: 8px 34px 6px 0; font: 500 24px/1.25 var(--font-display); overflow-wrap: anywhere; }
 .dialog-panel > p { color: var(--color-ink-2); font-size: 11px; }
 .dialog-close { position: absolute; top: 12px; right: 12px; width: 36px; height: 36px; border: 0; background: transparent; color: var(--color-ink-2); font-size: 23px; cursor: pointer; }

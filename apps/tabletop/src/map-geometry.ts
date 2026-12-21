@@ -48,6 +48,11 @@ export function rotationDelta(previous: number, next: number): number {
   return ((next - previous + 180) % 360 + 360) % 360 - 180;
 }
 
+export function normalizeRotation(degrees: number): number {
+  const turn = degrees % 360;
+  return turn < 0 ? (turn + 360) % 360 : turn || 0;
+}
+
 export function moveMapObject(object: MapObject, dx: number, dy: number, width: number, height: number): MapObject {
   const rect = moveRect(object, dx, dy, width, height);
   const offsetX = rect.x - object.x, offsetY = rect.y - object.y;
@@ -56,6 +61,10 @@ export function moveMapObject(object: MapObject, dx: number, dy: number, width: 
 
 export function resizeMapObject(object: MapObject, dx: number, dy: number, width: number, height: number): MapObject {
   const rect = resizeRect(object, dx, dy, width, height);
+  if (object.type === 'line' || object.type === 'path') {
+    if (object.width === 0) rect.width = 0;
+    if (object.height === 0) rect.height = 0;
+  }
   const scaleX = rect.width / Math.max(1, object.width), scaleY = rect.height / Math.max(1, object.height);
   return { ...object, ...rect,
     ...(object.points ? { points: clampPoints(object.points.map(point => ({ x: object.x + (point.x - object.x) * scaleX, y: object.y + (point.y - object.y) * scaleY })), width, height) } : {}),
