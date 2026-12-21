@@ -4,9 +4,11 @@
 
 CoC 7판을 위한 GM self-host 서버와 독립 캐릭터 제작기입니다. 한국어 웹 화면, 서버 주사위 판정, 실시간 채팅, 시트·맵 파일 이동, 장면과 토큰을 제공합니다. 터널 프로그램은 필요하지 않습니다.
 
+**플레이어**는 [캐릭터 제작기 열기](https://jucciee.github.io/coc/)에서 서버 접속 없이 시트를 작성하고 `.coc.json` 파일로 저장할 수 있습니다.
+
 ## Windows x64에서 바로 실행
 
-1. [최신 릴리스](https://github.com/Jucciee/coc/releases/latest)에서 **CoC-Windows-x64.exe**를 받아 실행합니다. Node.js 설치나 압축 해제가 필요 없습니다. 비공개 저장소이므로 접근 권한이 있는 계정으로 로그인하세요.
+1. [최신 릴리스](https://github.com/Jucciee/coc/releases/latest)에서 **CoC-Windows-x64.exe**를 받아 실행합니다. Node.js 설치나 압축 해제가 필요 없습니다.
 2. 브라우저가 열리면 GM 암호를 설정합니다. 자동으로 열리지 않으면 [GM 화면](http://127.0.0.1:3000/?gm=1)을 직접 여세요. [캐릭터 제작기](http://127.0.0.1:3000/builder/)도 같은 서버에서 동작합니다.
 3. 플레이하는 동안 콘솔을 열어 두세요. 종료할 때는 콘솔에서 **Ctrl+C**를 누릅니다.
 
