@@ -6,28 +6,62 @@ on:
     paths: ['apps/character-builder/**', 'packages/**', 'tokens.css', 'package*.json', '.github/workflows/character-builder-pages.yml']
 permissions:
   contents: read
-  pages: write
-  id-token: write
 concurrency:
   group: character-builder-pages
   cancel-in-progress: true
 jobs:
-  deploy:
+  build:
     runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+    permissions:
+      contents: read
+      pages: read
+    outputs:
+      deploy: ${{ steps.pages.outputs.deploy }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
         with:
           node-version: '24'
           cache: npm
       - run: npm ci
       - run: npm run build -w @coc/character-builder
-      - uses: actions/configure-pages@v5
-      - uses: actions/upload-pages-artifact@v3
+      - name: Check Pages publishing source
+        id: pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          enabled=$(gh api "repos/$GITHUB_REPOSITORY" --jq '.has_pages')
+          if [[ "$enabled" == true ]]; then
+            source=$(gh api "repos/$GITHUB_REPOSITORY/pages" --jq '.build_type')
+          fi
+          if [[ "${source:-}" == workflow ]]; then
+            echo 'deploy=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'Pages deployment skipped. Select GitHub Actions under Settings → Pages to enable it. Download the character-builder artifact below.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@v7
+        if: steps.pages.outputs.deploy != 'true'
+        with:
+          name: character-builder
+          path: apps/character-builder/dist
+          if-no-files-found: error
+      - uses: actions/upload-pages-artifact@v5
+        if: steps.pages.outputs.deploy == 'true'
         with:
           path: apps/character-builder/dist
-      - uses: actions/deploy-pages@v4
+
+  deploy:
+    needs: build
+    if: needs.build.outputs.deploy == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/deploy-pages@v5
         id: deployment

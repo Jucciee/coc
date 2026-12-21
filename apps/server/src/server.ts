@@ -3,6 +3,7 @@ import { createServer as createHttpServer, type Server as HttpServer } from 'nod
 import { Server as SocketServer } from 'socket.io';
 import { DatabaseSync } from 'node:sqlite';
 import { randomBytes, scryptSync, timingSafeEqual, createHash } from 'node:crypto';
+import { isSea } from 'node:sea';
 import { readFile } from 'node:fs/promises';
 import { mkdirSync, writeFileSync, unlinkSync } from 'node:fs';
 import { resolve, join, extname, basename } from 'node:path';
@@ -82,7 +83,7 @@ export function createServer(options: ServerOptions) {
     : createHttpServer(app);
   const quickTunnel = tlsKey ? undefined : options.tunnel;
   let tunnelEnabled = false;
-  const io = new SocketServer(httpServer, { maxHttpBufferSize: 1024 * 1024, cors: { origin: false } });
+  const io = new SocketServer(httpServer, { serveClient: !isSea(), maxHttpBufferSize: 1024 * 1024, cors: { origin: false } });
   const socketActors = new Map<string, Actor>();
   const online = new Map<string, number>();
   const rate = new Map<string, { at: number; count: number }>();

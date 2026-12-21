@@ -1,4 +1,6 @@
 import { resolve } from 'node:path';
+import { spawn } from 'node:child_process';
+import { isSea } from 'node:sea';
 import { createServer } from './server.js';
 import { createQuickTunnel } from './quick-tunnel.js';
 
@@ -19,7 +21,17 @@ server.httpServer.listen(port, host, () => {
   const address = server.httpServer.address();
   const actualPort = typeof address === 'object' && address ? address.port : port;
   console.log(`CoC server listening on ${host}:${actualPort} (data: ${dataDir})`);
-  if (startTunnel) console.log(`[터널] GM 화면 http://127.0.0.1:${actualPort}/?gm=1`);
+  const protocol = !startTunnel && process.env.COC_TLS_CERT ? 'https' : 'http';
+  const url = `${protocol}://127.0.0.1:${actualPort}/?gm=1`;
+  if (host === '127.0.0.1' || host === '0.0.0.0') {
+    console.log(`GM 화면 ${url}`);
+    if (isSea() && !process.argv.includes('--no-browser')) {
+      const explorer = resolve(process.env.SystemRoot || 'C:\\Windows', 'explorer.exe');
+      spawn(explorer, [url], { stdio: 'ignore', windowsHide: true })
+        .on('error', () => console.warn('브라우저에서 위 주소를 열어 주세요.')).unref();
+    }
+  }
+  if (isSea()) console.log('서버를 종료하려면 Ctrl+C를 누르세요.');
 });
 const stop = () => {
   void server.close().then(() => process.exit(0));

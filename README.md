@@ -4,7 +4,15 @@
 
 CoC 7판을 위한 GM self-host 서버와 독립 캐릭터 제작기입니다. 한국어 웹 화면, 서버 주사위 판정, 실시간 채팅, 시트·맵 파일 이동, 장면과 토큰을 제공합니다. 터널 프로그램은 필요하지 않습니다.
 
-## 빠른 실행
+## Windows x64에서 바로 실행
+
+1. [최신 릴리스](https://github.com/Jucciee/coc/releases/latest)에서 **CoC-Windows-x64.exe**를 받아 실행합니다. Node.js 설치나 압축 해제가 필요 없습니다. 비공개 저장소이므로 접근 권한이 있는 계정으로 로그인하세요.
+2. 브라우저가 열리면 GM 암호를 설정합니다. 자동으로 열리지 않으면 [GM 화면](http://127.0.0.1:3000/?gm=1)을 직접 여세요. [캐릭터 제작기](http://127.0.0.1:3000/builder/)도 같은 서버에서 동작합니다.
+3. 플레이하는 동안 콘솔을 열어 두세요. 종료할 때는 콘솔에서 **Ctrl+C**를 누릅니다.
+
+실행 파일의 기본 데이터 폴더는 `%LOCALAPPDATA%\CoC\data`입니다. 업데이트할 때는 서버를 종료하고 실행 파일만 교체하세요. 기존 폴더 배포판에서 옮길 때는 서버를 종료하고 기존 `data`를 백업한 뒤 첫 실행 전에 새 위치로 복사하거나 `COC_DATA_DIR` 환경 변수에 기존 폴더의 절대 경로를 지정하세요. 실행 파일은 폴더 배포판의 `.env`를 읽지 않습니다. 브라우저 자동 열기를 끄려면 `--no-browser`로 실행하세요.
+
+## 소스에서 실행
 
 Node.js 24 이상을 사용합니다. Windows PowerShell에서:
 
@@ -101,7 +109,22 @@ Quick Tunnel은 계정 없이 만드는 임시 주소입니다. 프로그램을 
 npm run build -w @coc/character-builder
 ```
 
-`apps/character-builder/dist` 전체를 정적 호스팅에 올립니다. 상대 자산 경로를 사용하므로 저장소 하위 경로에서도 동작합니다. 저장소의 Pages 설정에서 Source를 GitHub Actions로 선택하면 포함된 `character-builder-pages.yml`을 사용할 수 있습니다. 제작기는 GM 서버·계정·DB 없이 브라우저에서 동작하며, 시트 파일은 플레이어 PC에 내려받습니다. 이 작업에서 실제 GitHub 배포는 수행하지 않습니다.
+`apps/character-builder/dist` 전체를 정적 호스팅에 올릴 수 있습니다. 제작기는 GM 서버·계정·DB 없이 브라우저에서 동작하며, 시트 파일은 플레이어 PC에 내려받습니다.
+
+`Publish standalone character builder` 워크플로는 Pages가 꺼져 있거나 브랜치에서 배포하도록 설정되어 있으면 실행 결과의 **Artifacts**에 `character-builder`를 올립니다. Pages로 게시하려면 저장소의 **Settings → Pages → Source**에서 **GitHub Actions**를 선택한 뒤 워크플로를 다시 실행하세요.
+
+## Windows 단일 실행 파일 빌드와 릴리스
+
+Windows x64에서 Node.js 26.12 이상 26.x 버전으로 다음 명령을 실행합니다.
+
+```powershell
+npm ci
+npm run build
+npm run build:exe
+npm run test:exe
+```
+
+`release/CoC-Windows-x64.exe`에는 서버와 두 웹 화면이 포함됩니다. `Verify app` 워크플로는 타입 검사, 테스트, 빌드 후 임시 폴더에서 실행 파일을 검증합니다. `v`로 시작하는 버전 태그를 푸시하면 검증을 통과한 실행 파일과 `SHA256SUMS.txt`를 GitHub Releases에 게시합니다. PowerShell의 `Get-FileHash .\CoC-Windows-x64.exe`로 해시를 비교할 수 있습니다. 실행 파일에는 코드 서명이 없습니다.
 
 ## Windows 배포 폴더
 

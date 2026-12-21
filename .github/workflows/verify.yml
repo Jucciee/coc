@@ -1,11 +1,15 @@
 name: Verify app
 on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
 jobs:
   verify:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
         with:
           node-version: '24'
           cache: npm
@@ -13,3 +17,42 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+          architecture: x64
+      - run: npm run build:exe
+      - run: npm run test:exe
+      - uses: actions/upload-artifact@v7
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        with:
+          name: windows-x64
+          path: release/CoC-Windows-x64.exe
+          if-no-files-found: error
+          retention-days: 3
+
+  release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows-x64
+      - name: Publish Windows executable
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum CoC-Windows-x64.exe > SHA256SUMS.txt
+          cat > notes.md <<'EOF'
+          Windows 10/11 x64에서 **CoC-Windows-x64.exe**를 다운로드한 후 실행하세요. Node.js 설치는 필요 없습니다.
+
+          - GM 화면이 열리지 않으면 http://127.0.0.1:3000/?gm=1 에 접속하세요.
+          - 처음 실행할 때 GM 암호를 설정하세요. 서버를 종료하려면 콘솔에서 Ctrl+C를 누르세요.
+          - 기본 저장 위치는 `%LOCALAPPDATA%\CoC\data`입니다. 이전 폴더 배포판에서 옮길 때는 서버를 종료하고 기존 data 폴더를 백업한 뒤 복사하세요.
+          - 코드 서명이 없는 실행 파일입니다. SHA256SUMS.txt에서 파일 해시를 확인할 수 있습니다.
+          EOF
+          gh release create "$GITHUB_REF_NAME" CoC-Windows-x64.exe SHA256SUMS.txt \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --title "CoC $GITHUB_REF_NAME" --notes-file notes.md
